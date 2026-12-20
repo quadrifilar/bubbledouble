@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bubbledouble/bubbledouble/internal/secrets"
 	"github.com/bubbledouble/bubbledouble/internal/subscription"
 	"github.com/bubbledouble/bubbledouble/pkg/api"
 )
@@ -411,15 +412,19 @@ func buildVLESSOutbound(n subscription.VLESSNode) map[string]any {
 	return ob
 }
 
-// WriteRuntimeConfig atomically writes C:\ProgramData\BubbleDouble\runtime\sing-box.json.
+// WriteRuntimeConfig atomically writes C:\ProgramData\BubbleDouble\runtime\sing-box.json
+// with a protected SYSTEM + Administrators-only DACL (so VLESS UUID & Clash secret are never world-readable).
 func WriteRuntimeConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.VLESSNode) (string, error) {
 	data, err := BuildConfig(cfg, clashSecret, activeVLESS)
 	if err != nil {
 		return "", err
 	}
 	runtimeDir := filepath.Join(cfg.DataDir, "runtime")
-	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 		return "", fmt.Errorf("create runtime dir: %w", err)
+	}
+	if err := secrets.RestrictDirACL(runtimeDir); err != nil {
+		return "", fmt.Errorf("set runtime dir ACL: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "logs"), 0o755); err != nil {
 		return "", fmt.Errorf("create logs dir: %w", err)
@@ -429,10 +434,15 @@ func WriteRuntimeConfig(cfg api.Config, clashSecret string, activeVLESS *subscri
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return "", fmt.Errorf("write temp sing-box config: %w", err)
 	}
+	if err := secrets.RestrictFileACL(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("set sing-box config ACL: %w", err)
+	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("commit sing-box config: %w", err)
 	}
+	_ = secrets.RestrictFileACL(target)
 	return target, nil
 }
 

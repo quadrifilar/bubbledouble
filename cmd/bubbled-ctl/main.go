@@ -73,7 +73,7 @@ func main() {
 		}
 		var st api.VLESSStatus
 		must(client.Call(ctx, "vless.select", api.SelectVLESSParams{NodeID: args[0], Enable: true}, &st))
-		fmt.Printf("[OK] VLESS enabled for Telegram: %s (%s)\n", st.ActiveNodeName, st.ActiveNodeID)
+		fmt.Printf("[OK] Xray VPN (VLESS) enabled: %s (%s)\n", st.ActiveNodeName, st.ActiveNodeID)
 
 	case "disable-vless":
 		var st api.VLESSStatus

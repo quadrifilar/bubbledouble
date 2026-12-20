@@ -8,10 +8,61 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var uuidRe = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// SanitizeNodeName removes any embedded VLESS URI, user@host prefix, or UUID from a node/subscription name,
+// keeping only the human-readable label (preferring the substring after the last '#').
+func SanitizeNodeName(rawName, uuid, fallback string) string {
+	s := strings.TrimSpace(rawName)
+	if idx := strings.LastIndex(s, "#"); idx != -1 {
+		if after := strings.TrimSpace(s[idx+1:]); after != "" {
+			s = after
+		} else {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	if strings.Contains(s, "%") {
+		if unesc, err := url.PathUnescape(s); err == nil {
+			s = strings.TrimSpace(unesc)
+		}
+	}
+	// Strip scheme / query if a full URI leaked into the label.
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "vless://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		if qIdx := strings.Index(s, "?"); qIdx != -1 {
+			s = s[:qIdx]
+		}
+		if schemeIdx := strings.Index(s, "://"); schemeIdx != -1 {
+			s = s[schemeIdx+3:]
+		}
+	}
+	if u := strings.TrimSpace(uuid); u != "" {
+		// Case-insensitive literal removal in case a provider uses a non-standard UUID format.
+		reExact := regexp.MustCompile("(?i)" + regexp.QuoteMeta(u))
+		s = reExact.ReplaceAllString(s, "")
+	}
+	s = uuidRe.ReplaceAllString(s, "")
+
+	// If stripping the UUID left a leading "@host" or punctuation artifacts, clean them up.
+	s = strings.TrimSpace(s)
+	s = strings.TrimLeft(s, "@:/|_- ")
+	s = strings.TrimRight(s, "@:/|_- ")
+	s = strings.Join(strings.Fields(s), " ")
+
+	if s == "" {
+		if fallback != "" {
+			return fallback
+		}
+		return "Xray VPN"
+	}
+	return s
+}
 
 // VLESSNode represents a parsed VLESS server configuration from a PaperVPN/Happ subscription
 // or single vless:// URI. UUID and Reality short/public keys are kept in encrypted DPAPI storage.
@@ -64,10 +115,19 @@ func (n VLESSNode) EffectiveSNI() string {
 	return n.Server
 }
 
+// SafeName returns a secret-free human-readable display name guaranteed not to contain UUIDs.
+func (n VLESSNode) SafeName() string {
+	fb := n.ID
+	if fb == "" {
+		fb = "Xray VPN"
+	}
+	return SanitizeNodeName(n.Name, n.UUID, fb)
+}
+
 func (n VLESSNode) Public() PublicNode {
 	return PublicNode{
 		ID:        n.ID,
-		Name:      n.Name,
+		Name:      n.SafeName(),
 		Server:    n.Server,
 		Port:      n.Port,
 		Security:  n.Security,
@@ -218,10 +278,8 @@ func ParseVLESSURI(raw string, index int) (VLESSNode, error) {
 	if security == "" {
 		security = "none"
 	}
-	name, _ := url.QueryUnescape(strings.TrimSpace(u.Fragment))
-	if name == "" {
-		name = fmt.Sprintf("VLESS-%d (%s)", index, host)
-	}
+	fallbackName := fmt.Sprintf("VLESS-%d (%s)", index, host)
+	name := SanitizeNodeName(u.Fragment, uuid, fallbackName)
 
 	var alpn []string
 	if rawALPN := strings.TrimSpace(q.Get("alpn")); rawALPN != "" {
@@ -301,16 +359,13 @@ func parseSingBoxJSON(raw []byte) ([]VLESSNode, error) {
 		}
 		n := VLESSNode{
 			ID:        fmt.Sprintf("vless-%d", len(nodes)+1),
-			Name:      ob.Tag,
+			Name:      SanitizeNodeName(ob.Tag, ob.UUID, ob.Server),
 			Server:    ob.Server,
 			Port:      ob.ServerPort,
 			UUID:      ob.UUID,
 			Flow:      ob.Flow,
 			Security:  "none",
 			Transport: "tcp",
-		}
-		if n.Name == "" {
-			n.Name = ob.Server
 		}
 		if ob.TLS != nil && ob.TLS.Enabled {
 			n.Security = "tls"
@@ -404,7 +459,7 @@ func parseXrayJSON(raw []byte) ([]VLESSNode, error) {
 		}
 		n := VLESSNode{
 			ID:        fmt.Sprintf("vless-%d", len(nodes)+1),
-			Name:      ob.Tag,
+			Name:      SanitizeNodeName(ob.Tag, v.Users[0].ID, v.Address),
 			Server:    v.Address,
 			Port:      v.Port,
 			UUID:      v.Users[0].ID,
@@ -412,9 +467,6 @@ func parseXrayJSON(raw []byte) ([]VLESSNode, error) {
 			Security:  sec,
 			Transport: tr,
 			NeedsXray: tr == "xhttp" || tr == "splithttp",
-		}
-		if n.Name == "" {
-			n.Name = v.Address
 		}
 		if ob.StreamSettings.RealitySettings != nil {
 			n.SNI = ob.StreamSettings.RealitySettings.ServerName

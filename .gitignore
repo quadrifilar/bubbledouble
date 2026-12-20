@@ -15,8 +15,11 @@
 *.dpapi
 *credentials*
 *secret*
+!internal/secrets/
+!internal/secrets/*.go
 *.log
 sing-box.json
+xray.json
 bubble.zip
 docs/DEPLOY-TEST-RESULTS.md
 docs/AGENT-BRIDGE.md

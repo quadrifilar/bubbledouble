@@ -85,8 +85,19 @@ func NewController(opts Options) (*Controller, error) {
 	if err != nil {
 		logger.Logf("service", "warning loading secrets: %v", err)
 	}
+	secDirty := false
 	if sec.ClashAPISecret == "" {
 		sec.ClashAPISecret = randomHex(16)
+		secDirty = true
+	}
+	for i := range sec.VLESSNodes {
+		clean := sec.VLESSNodes[i].SafeName()
+		if sec.VLESSNodes[i].Name != clean {
+			sec.VLESSNodes[i].Name = clean
+			secDirty = true
+		}
+	}
+	if secDirty {
 		_ = secStore.Save(sec)
 	}
 	registerLogSecrets(logger, sec)
@@ -315,7 +326,7 @@ func (c *Controller) registerIPC() {
 		st.UseDirectExceptions = c.cfg.UseDirectExceptions
 		st.DirectExceptionCount = len(c.cfg.DirectProcesses) + len(c.cfg.DirectDomains)
 		if n := c.findActiveVLESSLocked(); n != nil {
-			st.VLESSNodeName = n.Name
+			st.VLESSNodeName = n.SafeName()
 			st.VLESSServer = fmt.Sprintf("%s:%d", n.Server, n.Port)
 		}
 		c.mu.RUnlock()
@@ -820,12 +831,13 @@ func (c *Controller) vlessStatusLocked() api.VLESSStatus {
 	}
 	for _, n := range c.sec.VLESSNodes {
 		active := n.ID == c.cfg.ActiveVLESSNodeID
+		safeName := n.SafeName()
 		if active {
-			st.ActiveNodeName = n.Name
+			st.ActiveNodeName = safeName
 		}
 		st.Nodes = append(st.Nodes, api.VLESSNodeInfo{
 			ID:        n.ID,
-			Name:      n.Name,
+			Name:      safeName,
 			Server:    n.Server,
 			Port:      n.Port,
 			Security:  n.Security,
@@ -968,17 +980,10 @@ func extractSubscriptionName(rawURL string) string {
 		return ""
 	}
 	if u, err := url.Parse(s); err == nil && strings.TrimSpace(u.Fragment) != "" {
-		if unesc, err := url.QueryUnescape(strings.TrimSpace(u.Fragment)); err == nil && unesc != "" {
-			return unesc
-		}
-		return strings.TrimSpace(u.Fragment)
+		return subscription.SanitizeNodeName(u.Fragment, "", "Подписка активна")
 	}
 	if idx := strings.LastIndex(s, "#"); idx != -1 && idx+1 < len(s) {
-		name := strings.TrimSpace(s[idx+1:])
-		if unesc, err := url.QueryUnescape(name); err == nil && unesc != "" {
-			return unesc
-		}
-		return name
+		return subscription.SanitizeNodeName(s[idx+1:], "", "Подписка активна")
 	}
 	return "Подписка активна"
 }

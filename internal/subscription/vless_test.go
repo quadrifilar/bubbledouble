@@ -61,3 +61,42 @@ func TestParseSingBoxJSONPayload(t *testing.T) {
 		t.Fatalf("unexpected parsed node: %+v", nodes)
 	}
 }
+
+func TestSanitizeNodeNameStripsUUID(t *testing.T) {
+	uuid := "11111111-2222-3333-4444-555555555555"
+
+	// Case 1: PaperVPN-style fragment containing "<uuid>@papervpn.io#PaperVPN_AT"
+	rawURI := "vless://" + uuid + "@203.0.113.10:443?security=reality&sni=example.com&pbk=PK#" + uuid + "@papervpn.io#PaperVPN_AT"
+	node, err := ParseVLESSURI(rawURI, 1)
+	if err != nil {
+		t.Fatalf("ParseVLESSURI failed: %v", err)
+	}
+	if node.Name != "PaperVPN_AT" {
+		t.Fatalf("expected PaperVPN_AT, got %q", node.Name)
+	}
+
+	// Case 2: Fragment is bare UUID -> must fall back without leaking UUID
+	rawBare := "vless://" + uuid + "@203.0.113.10:443?security=tls#" + uuid
+	nodeBare, err := ParseVLESSURI(rawBare, 2)
+	if err != nil {
+		t.Fatalf("ParseVLESSURI failed: %v", err)
+	}
+	if nodeBare.Name != "VLESS-2 (203.0.113.10)" {
+		t.Fatalf("expected fallback name without UUID, got %q", nodeBare.Name)
+	}
+
+	// Case 3: Existing stored VLESSNode with legacy dirty Name -> SafeName() cleans it
+	legacy := VLESSNode{
+		ID:   "vless-1",
+		Name: uuid + "@papervpn.io#PaperVPN_DE",
+		UUID: uuid,
+	}
+	if got := legacy.SafeName(); got != "PaperVPN_DE" {
+		t.Fatalf("SafeName() = %q, want PaperVPN_DE", got)
+	}
+
+	// Case 4: JSON tag with embedded UUID
+	if got := SanitizeNodeName("Austria "+uuid+" Node", uuid, "fallback"); got != "Austria Node" {
+		t.Fatalf("SanitizeNodeName embedded UUID = %q, want 'Austria Node'", got)
+	}
+}

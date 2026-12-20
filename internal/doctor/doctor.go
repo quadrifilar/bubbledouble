@@ -218,7 +218,7 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 			add(api.CheckResult{
 				Name:    "Xray VPN (VLESS) Endpoint",
 				Status:  api.CheckFail,
-				Detail:  fmt.Sprintf("Cannot reach %s (%s): %v", in.ActiveVLESS.Name, addr, err),
+				Detail:  fmt.Sprintf("Cannot reach %s (%s): %v", in.ActiveVLESS.SafeName(), addr, err),
 				FixHint: "Refresh Xray VPN subscription or select another node",
 			})
 		} else {
@@ -230,7 +230,7 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 			add(api.CheckResult{
 				Name:   "Xray VPN (VLESS) Endpoint",
 				Status: api.CheckPass,
-				Detail: fmt.Sprintf("Reachable: %s (%s, %s, engine=%s)", in.ActiveVLESS.Name, addr, in.ActiveVLESS.Transport, engine),
+				Detail: fmt.Sprintf("Reachable: %s (%s, %s, engine=%s)", in.ActiveVLESS.SafeName(), addr, in.ActiveVLESS.Transport, engine),
 			})
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/bubbledouble/bubbledouble/internal/secrets"
 	"github.com/bubbledouble/bubbledouble/internal/subscription"
 )
 
@@ -86,17 +87,25 @@ func WriteXrayConfig(dataDir string, n subscription.VLESSNode) (string, error) {
 		return "", fmt.Errorf("marshal xray config: %w", err)
 	}
 	runtimeDir := filepath.Join(dataDir, "runtime")
-	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 		return "", err
+	}
+	if err := secrets.RestrictDirACL(runtimeDir); err != nil {
+		return "", fmt.Errorf("set runtime dir ACL: %w", err)
 	}
 	target := filepath.Join(runtimeDir, "xray.json")
 	tmp := target + ".tmp"
 	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
 		return "", err
 	}
+	if err := secrets.RestrictFileACL(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("set xray config ACL: %w", err)
+	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
+	_ = secrets.RestrictFileACL(target)
 	return target, nil
 }
