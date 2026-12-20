@@ -84,14 +84,7 @@ func (w *Watchdog) CheckOnce(ctx context.Context) api.HealthStatus {
 		RoutingMode: cfg.RoutingMode,
 	}
 
-	if !cfg.Enabled {
-		st.State = api.StateStopped
-		st.LastError = "isolation disabled"
-		w.setStatus(st, false, cfg)
-		return st
-	}
-
-	// 1. Check WFP status.
+	// 1. Always report live WFP, sing-box, and TUN state (even when cfg.Enabled is false).
 	if w.deps.WFP != nil {
 		if ws, err := w.deps.WFP.Status(); err == nil {
 			st.WFPActive = ws.Active
@@ -101,13 +94,23 @@ func (w *Watchdog) CheckOnce(ctx context.Context) api.HealthStatus {
 		}
 	}
 
-	// 2. Check sing-box process & Wintun adapter.
 	if w.deps.SingBox != nil {
 		st.SingBoxRunning = w.deps.SingBox.Running()
 	}
 	if luid, err := singbox.LookupInterfaceLUID(api.TunInterface); err == nil && luid != 0 {
 		st.TunPresent = true
 		st.TunLUID = luid
+	}
+
+	if !cfg.Enabled {
+		st.State = api.StateStopped
+		if st.WFPActive {
+			st.LastError = fmt.Sprintf("isolation disabled (warning: %d WFP filter(s) still active)", st.WFPFilterCount)
+		} else {
+			st.LastError = "isolation disabled"
+		}
+		w.setStatus(st, false, cfg)
+		return st
 	}
 
 	// 3. Check upstream SOCKS5 with full auth + CONNECT handshake.
