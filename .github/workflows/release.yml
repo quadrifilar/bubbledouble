@@ -1,0 +1,108 @@
+name: Release Windows Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+env:
+  SINGBOX_VERSION: "1.14.10"
+  WINTUN_VERSION: "0.14.1"
+
+jobs:
+  release-windows:
+    name: Build Self-Contained Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run unit tests & Win64 WFP layout checks
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Build UI frontend
+        working-directory: ui/frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\core | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-s -w" -o dist\bubbled-svc.exe ./cmd/bubbled-svc
+          go build -trimpath -ldflags="-s -w" -o dist\bubbled-ctl.exe ./cmd/bubbled-ctl
+          Push-Location ui
+          go build -tags "desktop,production" -trimpath -ldflags="-s -w -H windowsgui" -o ..\dist\bubbled-ui.exe .
+          Pop-Location
+
+      - name: Bundle official sing-box.exe and wintun.dll
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "core-dl"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          $sbUrl = "https://github.com/SagerNet/sing-box/releases/download/v$($env:SINGBOX_VERSION)/sing-box-$($env:SINGBOX_VERSION)-windows-amd64.zip"
+          Invoke-WebRequest -Uri $sbUrl -OutFile "$tmp\sb.zip" -UseBasicParsing
+          Expand-Archive -Path "$tmp\sb.zip" -DestinationPath "$tmp\sb" -Force
+          $sbExe = Get-ChildItem -Path "$tmp\sb" -Filter "sing-box.exe" -Recurse | Select-Object -First 1
+          Copy-Item -Path $sbExe.FullName -Destination "dist\core\sing-box.exe" -Force
+
+          $wtUrl = "https://www.wintun.net/builds/wintun-$($env:WINTUN_VERSION).zip"
+          Invoke-WebRequest -Uri $wtUrl -OutFile "$tmp\wintun.zip" -UseBasicParsing
+          Expand-Archive -Path "$tmp\wintun.zip" -DestinationPath "$tmp\wintun" -Force
+          Copy-Item -Path "$tmp\wintun\wintun\bin\amd64\wintun.dll" -Destination "dist\core\wintun.dll" -Force
+
+      - name: Package self-contained ZIP and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Compress-Archive -Path dist\bubbled-svc.exe, dist\bubbled-ctl.exe, dist\bubbled-ui.exe, dist\core -DestinationPath release\BubbleDouble-windows-amd64.zip -Force
+          Copy-Item dist\bubbled-svc.exe, dist\bubbled-ctl.exe, dist\bubbled-ui.exe release\ -Force
+
+          $files = @(
+            "release\BubbleDouble-windows-amd64.zip",
+            "release\bubbled-svc.exe",
+            "release\bubbled-ctl.exe",
+            "release\bubbled-ui.exe"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path $f -Leaf)"
+          }
+          $lines | Set-Content -Path release\SHA256SUMS.txt -Encoding ASCII
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release/BubbleDouble-windows-amd64.zip
+            release/bubbled-svc.exe
+            release/bubbled-ctl.exe
+            release/bubbled-ui.exe
+            release/SHA256SUMS.txt

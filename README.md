@@ -87,40 +87,48 @@
 
 ## Быстрый старт (Windows 10 / 11 / Server 2025)
 
-### 1. Подготовка файлов
+### Вариант 1 — Установка одной строчкой в PowerShell (рекомендуется)
 
-Поместите бинарники в папку `C:\Program Files\BubbleDouble\`:
+Откройте **PowerShell** и выполните команду (при необходимости скрипт сам запросит права Администратора через UAC):
 
-```text
-C:\Program Files\BubbleDouble\
-├── bubbled-svc.exe      # Системная служба Windows (LocalSystem)
-├── bubbled-ctl.exe      # CLI и Gatekeeper
-├── bubbled-ui.exe       # Графический интерфейс (Wails v2 + трей)
-└── core\
-    ├── sing-box.exe     # Официальный релиз sing-box v1.12+ / v1.14+ (windows-amd64)
-    ├── wintun.dll       # Официальная библиотека wintun.dll (amd64)
-    └── xray.exe         # (Опционально) только если узел VLESS использует xhttp
+```powershell
+irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1 | iex
 ```
 
-> Внешние ядра не хранятся в репозитории: скачайте их с официальных релизов [SagerNet/sing-box](https://github.com/SagerNet/sing-box/releases), [wintun.net](https://www.wintun.net/) и (при необходимости) [XTLS/Xray-core](https://github.com/XTLS/Xray-core/releases).
+> Скрипт **сам скачает и настроит всё необходимое** — ничего искать вручную не нужно:
+> - скачает актуальный релиз BubbleDouble (проверив `SHA256SUMS.txt`);
+> - автоматически подтянет официальные `sing-box.exe` и `wintun.dll` в `C:\Program Files\BubbleDouble\core\`;
+> - установит и запустит системную службу `BubbleDoubleSvc` (при повторном запуске аккуратно обновит бинарники без потери настроек);
+> - создаст ярлыки в меню «Пуск», добавит запуск в трей при входе в Windows и откроет интерфейс.
 
-### 2. Установка фоновой службы (от имени Администратора)
+**Полезные флаги установки:**
+```powershell
+# Дополнительно скачать официальный xray.exe (если ваша подписка VLESS использует xhttp):
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1))) -WithXray
+
+# Установить без добавления UI в автозапуск:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1))) -NoAutostart
+
+# Офлайн/локальная установка из уже собранной папки dist\:
+.\scripts\install.ps1 -LocalDist .\dist
+```
+
+> **Для удалённого VPS / тестовой ВМ по RDP:** добавьте флаг `-TestAllowRDP`, чтобы не потерять RDP-сессию при включении fail-closed WFP. Не используйте этот флаг на обычном ПК.
+
+### Вариант 2 — Готовый архив из GitHub Releases
+
+На странице **Releases** при публикации тега (`v*`) автоматически собирается самодостаточный архив **`BubbleDouble-windows-amd64.zip`**, в котором уже лежат `bubbled-svc.exe`, `bubbled-ctl.exe`, `bubbled-ui.exe`, `core\sing-box.exe` и `core\wintun.dll`. Распакуйте его в `C:\Program Files\BubbleDouble\` и выполните от имени Администратора:
 
 ```powershell
 cd "C:\Program Files\BubbleDouble"
-
-# Установка службы в автозапуск Windows (LocalSystem)
 .\bubbled-svc.exe install
-
-# Запуск службы
 sc.exe start BubbleDoubleSvc
+.\bubbled-ui.exe
 ```
 
-> **Для удалённого VPS / тестовой ВМ по RDP:** используйте `.\bubbled-svc.exe install --test-allow-rdp` (или `--test-allow-rdp-cidr <ваш_IP>/32`), чтобы не потерять RDP-сессию при включении fail-closed WFP. Не используйте этот флаг в обычной работе.
+### Первичная настройка в интерфейсе (`bubbled-ui.exe`)
 
-### 3. Настройка через интерфейс (`bubbled-ui.exe`)
-
-Запустите `bubbled-ui.exe` (права администратора для UI **не требуются** — интерфейс общается со службой по защищённому Named Pipe):
+Права администратора для UI **не требуются** — интерфейс общается со службой по защищённому Named Pipe:
 
 1. **Резидентские SOCKS5** — введите строку `логин:пароль@адрес:порт`, нажмите **«Проверить»**, затем **«Применить»** (прокси сохраняется только после успешного handshake и проверки выходного IP).
 2. **Защищённые приложения** — отметьте нужные пресеты (Antigravity, Claude, ChatGPT, Cursor) или добавьте свои `.exe`, настройте флаг «Завершать при сбое» и порог Watchdog.
@@ -185,11 +193,13 @@ sc.exe start BubbleDoubleSvc
 .\bubbled-ctl.exe emergency-reset
 ```
 
-Полное удаление службы (также гарантированно снимает WFP-фильтры):
+Полное удаление одной строчкой (PowerShell от имени Администратора — снимает WFP, удаляет службу, автозапуск и файлы):
 
 ```powershell
-.\bubbled-svc.exe uninstall
+irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/uninstall.ps1 | iex
 ```
+
+*(Добавьте `-PurgeData`, чтобы удалить также `C:\ProgramData\BubbleDouble` с конфигом и логами.)*
 
 ---
 
@@ -209,6 +219,9 @@ sc.exe start BubbleDoubleSvc
 ```bash
 # Запуск всех юнит-тестов
 make test
+
+# Автоматическая загрузка официальных core/sing-box.exe и core/wintun.dll в dist/core/
+make fetch-core
 
 # Кросс-компиляция службы и CLI под Windows amd64 (dist/bubbled-svc.exe, dist/bubbled-ctl.exe)
 make build-windows
@@ -245,6 +258,7 @@ bubbledouble/
 │   ├── autostart/        # Управление автозапуском Windows (HKCU Run для UI + SCM для службы)
 │   └── ipcclient/        # IPC-клиент для UI и внешних утилит
 ├── ui/                   # Desktop-приложение Wails v2 (WebView2) + нативный Win32 трей
+├── scripts/              # PowerShell-скрипты установки и удаления одной строчкой
 └── installer/            # Скрипт установщика Inno Setup 6
 ```
 
