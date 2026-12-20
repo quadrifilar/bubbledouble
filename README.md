@@ -1,98 +1,258 @@
+<div align="center">
+
 # BubbleDouble
 
-**Fail-closed Windows network isolation** built on **Go + Wails v2 + sing-box (Wintun) + Windows Filtering Platform (WFP)**.
+### Fail-closed сетевая изоляция для Windows: Резидентские SOCKS5 прокси + Xray VPN + WFP Kill-Switch
 
-BubbleDouble forces Windows traffic through an isolated TUN tunnel with a static, boot-time WFP default-deny kill-switch so target applications (such as Antigravity) can never leak the home IP—even across process crashes, helper/child processes, DNS spoofing, or OS reboots.
+![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20%7C%20Server%202025-0078D6?logo=windows&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.24%2B%20(Zero%20CGO)-00ADD8?logo=go&logoColor=white)
+![UI](https://img.shields.io/badge/UI-Wails%20v2%20(WebView2)-DF0000)
+![Core](https://img.shields.io/badge/Core-sing--box%20%2B%20Wintun%20%2B%20WFP-2EA043)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-## Highlights
+**Универсальный инструмент изоляции трафика Windows без утечек домашнего IP.**  
+Защищённые приложения всегда работают строго через **Резидентские SOCKS5 прокси**, выбранные исключения — через **Xray VPN (VLESS)** или **напрямую**, а аппаратный **WFP Kill-Switch** блокирует любые утечки даже при перезагрузке Windows, падении прокси или запуске дочерних процессов.
 
-- **Zero-leak WFP Kill-Switch (`fwpuclnt.dll`)** — dedicated high-priority WFP Sublayer with both `BOOTTIME` and `PERSISTENT` default-deny filters; does not damage built-in Windows Firewall rules and rolls back atomically.
-- **System-wide TUN via `sing-box` + `wintun.dll`** — catches all helper processes, sub-shells (`git`, `node`, `python`, `language_server`), and MSIX/Electron updates automatically.
-- **Built-in Retrying SOCKS5 Relay** — runs inside `bubbled-svc.exe` (no `gost`, no Python, no `.vbs`/`.cmd` wrappers), handles transient `Connection refused` bursts with backoff, fails fast on bad credentials, and keeps SSE streams alive without idle timeouts.
-- **Watchdog & Gatekeeper** — performs full SOCKS5 auth + `CONNECT` + TUN/WFP health probes every 2s, terminates the entire Antigravity process tree on failure, and blocks launching Antigravity when unhealthy.
-- **Encrypted Secrets (Windows DPAPI)** — proxy credentials and VPN subscription tokens are encrypted with `CryptProtectData` (`CRYPTPROTECT_LOCAL_MACHINE`) and locked down via DACL (`SYSTEM` + `Administrators`).
-- **VLESS / PaperVPN & Telegram Routing** — imports PaperVPN/Happ subscriptions or `vless://` URIs, routes Telegram strictly through VLESS (native `sing-box` or optional `xray.exe` fallback for `xhttp`), and supports `all_proxy` / `split_vless` modes + optional proxy `detour`.
-- **Wails v2 Desktop UI + Native Windows Tray** — dark-mode WebView2 client running as a standard user over Named Pipe IPC (`\\.\pipe\bubbledouble`), with one-line pre-validated proxy updates, `doctor` diagnostics, live Clash API routing table, and log viewer.
+</div>
 
-## Architecture & Docs
+---
 
-- [Architecture.md](Architecture.md) — full technical specification and threat model
-- [docs/TESTING-VM.md](docs/TESTING-VM.md) — clean Windows 11 / Server 2025 VM verification checklist
-- [docs/DEPLOY-AGENT-PROMPT.md](docs/DEPLOY-AGENT-PROMPT.md) — step-by-step deployment & verification runbook
+## Зачем нужен BubbleDouble
 
-## Repository Structure
+Обычные прокси-клиенты и расширенные правила маршрутизации часто пропускают трафик мимо туннеля: через дочерние процессы (`node`, `python`, `language_server`, `git`), через DNS-запросы провайдера (UDP:53), через QUIC (UDP:443), во время перезагрузки ПК или при кратковременном обрыве прокси.
+
+**BubbleDouble** решает эту проблему комплексно на уровне ядра Windows:
+- перехватывает **весь** трафик через системный TUN-интерфейс (`sing-box` + `wintun.dll`);
+- страхует его жёстким **WFP Kill-Switch (`BOOTTIME` + `PERSISTENT`)** — если туннель или прокси упали, трафик блокируется, а не уходит через домашний IP;
+- позволяет гибко разделять трафик между **Резидентскими SOCKS5**, **Xray VPN (VLESS)** и **прямым выходом** без риска случайно «отвязать» защищённые приложения.
+
+---
+
+## Основные возможности
+
+- **🛡️ WFP Kill-Switch (`fwpuclnt.dll`)** — выделенный высокоприоритетный WFP Sublayer с `BOOTTIME`- и `PERSISTENT`-фильтрами. Блокирует обход туннеля, IPv6 и plain DNS (UDP/TCP 53), не ломает стандартный Windows Firewall и чисто откатывается одной командой.
+- **🧩 Универсальные «Защищённые приложения»** — готовые пресеты в 1 клик (**Antigravity**, **Claude Desktop / Code**, **ChatGPT / Codex**, **Cursor IDE**) + добавление любых своих `.exe`. Включённые профили привязаны к Резидентским SOCKS5 выше любых исключений.
+- **🔀 Гибкая маршрутизация и исключения** — отдельные вкладки **«Исключения через VPN»** (Xray VPN / VLESS: процессы + домены) и **«Исключения напрямую»** (процессы + домены + LAN) с независимыми галочками включения, плюс 3 режима для остального трафика:
+  - `all_proxy` — весь остальной трафик через Резидентские SOCKS5 (максимальная изоляция);
+  - `direct_default` — остальной трафик напрямую, защищённые приложения строго через SOCKS5;
+  - `split_vless` — остальной трафик через Xray VPN (VLESS), защищённые приложения строго через SOCKS5.
+- **⚡ Встроенный SOCKS5-релей с ретраями** — работает внутри системной службы `bubbled-svc.exe` без сторонних обёрток (`gost`, Python, `.vbs`/`.bat`), переживает кратковременные сбои прокси, мгновенно отсекает неверные учётные данные и не рвёт длинные SSE-потоки.
+- **🛰️ Поддержка Xray VPN (VLESS / Reality)** — импорт подписок (`https://...#Название`) и ссылок `vless://...` (base64, plain, sing-box JSON, Xray JSON). Нативный запуск в `sing-box`, автоматический fallback на `xray.exe` для `xhttp`, предрезолв IPv4 через DoH и опция `detour` (SOCKS5 поверх Xray VPN).
+- **🔒 Тройная защита: WFP + Watchdog + Gatekeeper** — контроль на уровне сети, мониторинг живого прокси каждые 2 секунды с настраиваемым завершением процессов и проверка цепочки перед запуском приложения.
+- **🖥️ Современный интерфейс (Wails v2 + системный трей)** — живая схема работы системы, диагностика 8 слоёв (`Проверить`), реальная таблица маршрутов через Clash API, просмотр логов и управление автозапуском Windows прямо из UI.
+
+---
+
+## Как распределяется трафик
+
+```text
+                    ┌──────────────────────────────────────────┐
+                    │            Приложения Windows            │
+                    │   (включая дочерние процессы и сервисы)  │
+                    └────────────────────┬─────────────────────┘
+                                         ▼
+           ┌────────────────────────────────────────────────────────────┐
+           │    BubbleDouble TUN (sing-box + Wintun + DoH DNS)          │
+           │    + WFP Kill-Switch (BOOTTIME / PERSISTENT, блок IPv6/53) │
+           └─────┬──────────────────┬──────────────────┬────────────────┘
+                 │                  │                  │
+                 ▼                  ▼                  ▼
+      ┌────────────────────┐ ┌────────────────┐ ┌──────────────────────┐
+      │ Защищённые         │ │ Исключения     │ │ Исключения напрямую  │
+      │ приложения         │ │ через VPN      │ │ (если включены)      │
+      │ (Antigravity,      │ │ (если включены)│ │ + LAN (опционально)  │
+      │  Claude, свои exe) │ │                │ │                      │
+      └─────────┬──────────┘ └───────┬────────┘ └──────────┬───────────┘
+                ▼                    ▼                     ▼
+      Резидентские SOCKS5        Xray VPN               Напрямую
+       (всегда, приоритет #1)     (VLESS)             (домашний IP)
+
+      * Остальной трафик системы → по выбранному режиму:
+        [Резидентские SOCKS5]  |  [Напрямую]  |  [Xray VPN]
+```
+
+> **Защита от ошибок настройки:** встроенный динамический валидатор не позволит добавить процессы или домены **активных** «Защищённых приложений» ни в прямые исключения, ни в VPN-исключения.
+
+---
+
+## Тройная защита: WFP, Watchdog и Gatekeeper
+
+| Слой | Когда срабатывает | Что делает |
+| :--- | :--- | :--- |
+| **WFP Kill-Switch** | Всегда (включая этап загрузки Windows до входа в систему) | Разрешает выход в интернет только через `BubbleDoubleTUN` и шлюзы прокси/VLESS; любой обходной пакет блокируется ядром Windows. |
+| **Watchdog** | Каждые 2 секунды в фоне | Проверяет WFP, `sing-box`, Wintun TUN и реальный SOCKS5 `CONNECT`. При отказе (после настраиваемого порога сбоев) может автоматически завершить процессы с флагом **«Завершать при сбое»**. |
+| **Gatekeeper** | В момент запуска приложения пользователем | Перед стартом `.exe` выполняет внеочередную проверку всей цепочки (`gatekeeper.check`). Если прокси не отвечает или изоляция выключена — **блокирует запуск** и показывает точную причину, не позволяя приложению стартовать «вхолостую». |
+
+---
+
+## Быстрый старт (Windows 10 / 11 / Server 2025)
+
+### 1. Подготовка файлов
+
+Поместите бинарники в папку `C:\Program Files\BubbleDouble\`:
+
+```text
+C:\Program Files\BubbleDouble\
+├── bubbled-svc.exe      # Системная служба Windows (LocalSystem)
+├── bubbled-ctl.exe      # CLI и Gatekeeper
+├── bubbled-ui.exe       # Графический интерфейс (Wails v2 + трей)
+└── core\
+    ├── sing-box.exe     # Официальный релиз sing-box v1.12+ / v1.14+ (windows-amd64)
+    ├── wintun.dll       # Официальная библиотека wintun.dll (amd64)
+    └── xray.exe         # (Опционально) только если узел VLESS использует xhttp
+```
+
+> Внешние ядра не хранятся в репозитории: скачайте их с официальных релизов [SagerNet/sing-box](https://github.com/SagerNet/sing-box/releases), [wintun.net](https://www.wintun.net/) и (при необходимости) [XTLS/Xray-core](https://github.com/XTLS/Xray-core/releases).
+
+### 2. Установка фоновой службы (от имени Администратора)
+
+```powershell
+cd "C:\Program Files\BubbleDouble"
+
+# Установка службы в автозапуск Windows (LocalSystem)
+.\bubbled-svc.exe install
+
+# Запуск службы
+sc.exe start BubbleDoubleSvc
+```
+
+> **Для удалённого VPS / тестовой ВМ по RDP:** используйте `.\bubbled-svc.exe install --test-allow-rdp` (или `--test-allow-rdp-cidr <ваш_IP>/32`), чтобы не потерять RDP-сессию при включении fail-closed WFP. Не используйте этот флаг в обычной работе.
+
+### 3. Настройка через интерфейс (`bubbled-ui.exe`)
+
+Запустите `bubbled-ui.exe` (права администратора для UI **не требуются** — интерфейс общается со службой по защищённому Named Pipe):
+
+1. **Резидентские SOCKS5** — введите строку `логин:пароль@адрес:порт`, нажмите **«Проверить»**, затем **«Применить»** (прокси сохраняется только после успешного handshake и проверки выходного IP).
+2. **Защищённые приложения** — отметьте нужные пресеты (Antigravity, Claude, ChatGPT, Cursor) или добавьте свои `.exe`, настройте флаг «Завершать при сбое» и порог Watchdog.
+3. **Исключения через VPN** *(опционально)* — вставьте ссылку подписки Xray VPN (`https://...#Название`) или `vless://...`, выберите рабочий узел, укажите процессы/домены и отметьте **«Использовать исключения»**.
+4. **Исключения напрямую** *(опционально)* — укажите локальные/российские процессы и домены (например `steam.exe`, `gosuslugi.ru`), отметьте **«Использовать исключения»**.
+5. **Статус и запуск** — выберите режим для остального трафика, проверьте живую схему, настройте **Автозапуск Windows** и запускайте защищённые приложения кнопкой **«Запустить (Gatekeeper)»**.
+6. **Диагностика** — нажмите **«Проверить»**, чтобы прогнать аудит 8 слоёв (SOCKS5, релей, TUN, WFP, конфликтующие VPN-адаптеры, подмена DNS OS vs DoH, аудит реальных соединений Clash API и доступность Xray VPN).
+
+---
+
+## Автозапуск и системный трей
+
+Управление автозапуском доступно прямо на вкладке **«Статус и запуск» → «Автозапуск Windows»**:
+
+- **Интерфейс в системном трее** — добавляет `"<путь>\bubbled-ui.exe" --minimized` в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. При входе в Windows приложение тихо стартует в трей без всплывающего окна (крестик окна также сворачивает его в трей).
+- **Фоновая служба `BubbleDoubleSvc`** — переключает тип запуска службы в Windows SCM (`Automatic` / `Manual`).
+
+---
+
+## Справочник CLI (`bubbled-ctl.exe`)
+
+```powershell
+# Статус изоляции и всех слоёв (JSON)
+.\bubbled-ctl.exe status
+
+# Проверка и атомарная установка прокси (или через --file <путь>, чтобы скрыть пароль из истории)
+.\bubbled-ctl.exe test-proxy "user:pass@ip:port"
+.\bubbled-ctl.exe set-proxy --file C:\Temp\proxy.txt
+
+# Управление Xray VPN (VLESS)
+.\bubbled-ctl.exe import-vless --file C:\Temp\sub.txt
+.\bubbled-ctl.exe vless-status
+.\bubbled-ctl.exe select-vless vless-1
+.\bubbled-ctl.exe disable-vless
+
+# Переключение маршрута для остального трафика
+.\bubbled-ctl.exe set-mode all_proxy       # или direct_default / split_vless
+
+# Универсальный запуск защищённого приложения через Gatekeeper
+.\bubbled-ctl.exe launch antigravity
+.\bubbled-ctl.exe launch claude
+.\bubbled-ctl.exe launch "C:\Program Files\MyApp\app.exe"
+
+# Диагностика, живые соединения и логи
+.\bubbled-ctl.exe doctor
+.\bubbled-ctl.exe connections
+.\bubbled-ctl.exe logs svc                 # или singbox / xray
+
+# Включение и отключение изоляции
+.\bubbled-ctl.exe enable
+.\bubbled-ctl.exe disable
+```
+
+---
+
+## Экстренный откат и удаление
+
+Если служба остановилась или возникла проблема с сетью, **от имени Администратора** выполните:
+
+```powershell
+# Снимает все WFP-фильтры (включая BOOTTIME), работает даже если служба мертва
+.\bubbled-ctl.exe emergency-reset
+```
+
+Полное удаление службы (также гарантированно снимает WFP-фильтры):
+
+```powershell
+.\bubbled-svc.exe uninstall
+```
+
+---
+
+## Безопасность и хранение секретов
+
+- Пароли SOCKS5, URL подписок Xray VPN, UUID и секрет Clash API **никогда** не пишутся в `config.json` и логи — они шифруются через **Windows DPAPI** (`CRYPTPROTECT_LOCAL_MACHINE`) в `C:\ProgramData\BubbleDouble\secrets.dpapi`.
+- На `secrets.dpapi`, каталог `runtime\` и временные конфиги `runtime\sing-box.json` / `runtime\xray.json` устанавливается защищённый DACL (`SYSTEM` + `Administrators` only, без наследования `BUILTIN\Users`).
+- Логгер автоматически редактирует (маскирует) все известные секреты и работает в UTF-8 без BOM с ротацией.
+- В UI и CLI отображается только человекочитаемое имя подписки/узла после `#` — UUID и токены не выводятся.
+
+---
+
+## Сборка из исходников (Linux или Windows, Zero CGO)
+
+Требования: **Go 1.24+**, **Node.js 22+**.
+
+```bash
+# Запуск всех юнит-тестов
+make test
+
+# Кросс-компиляция службы и CLI под Windows amd64 (dist/bubbled-svc.exe, dist/bubbled-ctl.exe)
+make build-windows
+
+# Сборка фронтенда и GUI Wails v2 (dist/bubbled-ui.exe)
+make build-ui
+```
+
+Для сборки установщика используется [installer/bubbledouble.iss](installer/bubbledouble.iss) (Inno Setup 6).
+
+---
+
+## Структура проекта
 
 ```text
 bubbledouble/
 ├── cmd/
-│   ├── bubbled-svc/      # Windows Service (LocalSystem): WFP, relay, sing-box/xray, Watchdog, IPC
-│   └── bubbled-ctl/      # CLI & Gatekeeper (set-proxy, import-vless, doctor, launch-antigravity, emergency-reset)
+│   ├── bubbled-svc/      # Windows-служба (LocalSystem): WFP, релей, sing-box/xray, Watchdog, IPC
+│   └── bubbled-ctl/      # CLI и универсальный Gatekeeper
 ├── internal/
-│   ├── bridge/           # Built-in loopback SOCKS5 + diagnostic HTTP relay with retries
-│   ├── config/           # Non-secret config persistence & security invariant validation
-│   ├── doctor/           # Multi-layer diagnostics (SOCKS5, TUN, WFP, DNS spoofing, Clash API audit)
-│   ├── ipc/              # Named Pipe JSON-RPC server/client
-│   ├── logging/          # Rotating UTF-8 (no BOM) logger with automatic secret redaction
-│   ├── secrets/          # Windows DPAPI encryption + restrictive DACL
-│   ├── service/          # Service orchestrator + VPS RDP test-mode detector
-│   ├── singbox/          # sing-box 1.14+ config generator, Windows Job Object runner, Clash API, xray fallback
-│   ├── subscription/     # PaperVPN / Happ / VLESS subscription fetcher & parser
-│   ├── watchdog/         # Health probe loop & Windows process-tree terminator
-│   └── wfp/              # Pure-Go (no CGO) Win64 WFP bindings
+│   ├── bridge/           # Встроенный локальный SOCKS5 + HTTP-релей с ретраями и привязкой к физ. NIC
+│   ├── config/           # Атомарное хранение config.json и автомиграция v1 → v2
+│   ├── doctor/           # 8-уровневая диагностика (SOCKS5, TUN, WFP, DNS DoH, Clash API, VLESS)
+│   ├── ipc/              # Named Pipe JSON-RPC сервер/клиент
+│   ├── logging/          # Ротируемый UTF-8 логгер с авторедакцией секретов
+│   ├── secrets/          # Шифрование Windows DPAPI + защищённые DACL (файлы и каталоги)
+│   ├── service/          # Главный оркестратор службы
+│   ├── singbox/          # Генератор конфигов sing-box 1.14+, Job Object runner, Clash API, Xray fallback
+│   ├── subscription/     # Парсер подписок Xray VPN / VLESS и санитизация имён
+│   ├── watchdog/         # Цикл health-check и завершение дерева процессов на Windows
+│   └── wfp/              # Чистые Go-биндинги Win64 WFP без CGO
 ├── pkg/
-│   ├── api/              # Shared DTOs & proxy parser
-│   └── ipcclient/        # Reusable IPC client for UI/tools
-├── ui/                   # Wails v2 Desktop UI + native Win32 system tray
-├── installer/            # Inno Setup 6 installer script
-└── docs/                 # VM acceptance & deploy runbooks
+│   ├── api/              # Общие типы, пресеты защищённых приложений, динамический валидатор
+│   ├── autostart/        # Управление автозапуском Windows (HKCU Run для UI + SCM для службы)
+│   └── ipcclient/        # IPC-клиент для UI и внешних утилит
+├── ui/                   # Desktop-приложение Wails v2 (WebView2) + нативный Win32 трей
+├── installer/            # Скрипт установщика Inno Setup 6
+└── docs/                 # Инструкции по тестированию на ВМ и деплою
 ```
 
-## Building from Source (Linux or Windows, Zero CGO)
+---
 
-Requirements: **Go 1.24+**, **Node.js 22+**.
+## Документация и лицензия
 
-```bash
-# Run unit tests
-make test
-
-# Cross-compile Windows service & CLI (dist/bubbled-svc.exe, dist/bubbled-ctl.exe)
-make build-windows
-
-# Build frontend & Wails v2 Windows GUI (dist/bubbled-ui.exe)
-make build-ui
-```
-
-### Runtime Core Dependencies (Not Committed to Git)
-
-Place these official Windows `amd64` binaries in `C:\Program Files\BubbleDouble\core\` (or `dist\core\` before building the installer):
-1. `sing-box.exe` (`v1.12+` / `v1.14+` from [SagerNet/sing-box](https://github.com/SagerNet/sing-box/releases))
-2. `wintun.dll` (`amd64` from [wintun.net](https://www.wintun.net/))
-3. *(Optional, only for `xhttp` VLESS transports)* `xray.exe` from [XTLS/Xray-core](https://github.com/XTLS/Xray-core/releases)
-
-## Quick Start on Windows (Administrator)
-
-```powershell
-# 1. Install and start service (use --test-allow-rdp ONLY on remote VPS test benches)
-.\bubbled-svc.exe install
-sc.exe start BubbleDoubleSvc
-
-# 2. Verify & atomically apply your SOCKS5 proxy
-.\bubbled-ctl.exe set-proxy "user:pass@<PROXY_IP>:<PROXY_PORT>"
-
-# 3. Run layered diagnostics
-.\bubbled-ctl.exe doctor
-
-# 4. Launch Antigravity through Gatekeeper
-.\bubbled-ctl.exe launch-antigravity
-
-# Optional: import PaperVPN / VLESS subscription for Telegram
-.\bubbled-ctl.exe import-vless "<SUBSCRIPTION_URL_OR_VLESS_URI>"
-.\bubbled-ctl.exe select-vless vless-1
-
-# Emergency rollback (strips WFP sublayer even if service is dead)
-.\bubbled-ctl.exe emergency-reset
-```
-
-## License
-
-[MIT](LICENSE). External core binaries (`sing-box`, `wintun`, `xray`) remain under their respective licenses.
+- [Architecture.md](Architecture.md) — подробная техническая архитектура и модель угроз
+- [docs/TESTING-VM.md](docs/TESTING-VM.md) — чеклист приёмочного тестирования на Windows 11 / Server 2025
+- Лицензия: **[MIT](LICENSE)** (внешние бинарники `sing-box`, `wintun`, `xray` распространяются под собственными лицензиями).

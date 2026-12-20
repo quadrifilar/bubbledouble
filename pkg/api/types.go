@@ -582,3 +582,15 @@ type TailLogsParams struct {
 	Target string `json:"target"` // "svc", "singbox", or "xray"
 	Lines  int    `json:"lines"`
 }
+
+// AutostartStatus reports Windows autostart state for both the tray UI and the background service.
+type AutostartStatus struct {
+	UIEnabled      bool   `json:"ui_enabled"`
+	ServiceEnabled bool   `json:"service_enabled"`
+	ServiceError   string `json:"service_error,omitempty"`
+}
+
+// SetAutostartParams toggles Windows autostart.
+type SetAutostartParams struct {
+	Enabled bool `json:"enabled"`
+}

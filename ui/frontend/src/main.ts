@@ -113,6 +113,12 @@ interface GatekeeperDecision {
   reason: string;
 }
 
+interface AutostartStatus {
+  ui_enabled: boolean;
+  service_enabled: boolean;
+  service_error?: string;
+}
+
 interface GoBackend {
   GetStatus(): Promise<HealthStatus>;
   GetConfig(): Promise<Config>;
@@ -132,6 +138,9 @@ interface GoBackend {
   GetConnections(): Promise<ConnectionInfo[]>;
   TailLogs(target: string, lines: number): Promise<string[]>;
   LaunchProtectedApp(appID: string): Promise<GatekeeperDecision>;
+  GetAutostartStatus(): Promise<AutostartStatus>;
+  SetUIAutostart(enabled: boolean): Promise<AutostartStatus>;
+  SetServiceAutostart(enabled: boolean): Promise<AutostartStatus>;
 }
 
 declare global {
@@ -153,6 +162,7 @@ let activeTab: Tab = 'dashboard';
 let status: HealthStatus | null = null;
 let config: Config | null = null;
 let vlessStatus: VLESSStatus | null = null;
+let autostartStatus: AutostartStatus | null = null;
 let flashMsg: { kind: 'ok' | 'err'; text: string } | null = null;
 let doctorReport: DoctorReport | null = null;
 let connections: ConnectionInfo[] = [];
@@ -209,6 +219,13 @@ async function refreshStatus(inPlace = false) {
       last_error: String(e),
     };
   }
+  if (status && status.state !== 'stopped') {
+    const cachedNames = (config?.protected_apps || []).filter((a) => a.enabled).map((a) => a.name).join('|');
+    const liveNames = (status.protected_app_names || []).join('|');
+    if (!config || cachedNames !== liveNames) {
+      await loadConfig();
+    }
+  }
   if (activeTab === 'dashboard') {
     if (inPlace && document.getElementById('dash-banner')) {
       patchDashboardLive();
@@ -221,6 +238,14 @@ async function refreshStatus(inPlace = false) {
 async function loadConfig() {
   try {
     config = await backend().GetConfig();
+  } catch {
+    // ignore if offline
+  }
+}
+
+async function loadAutostart() {
+  try {
+    autostartStatus = await backend().GetAutostartStatus();
   } catch {
     // ignore if offline
   }
@@ -250,9 +275,10 @@ function renderDashBannerInner(s: HealthStatus | null): string {
   };
 
   const activeApps = (config?.protected_apps || []).filter((a) => a.enabled);
+  const appSig = activeApps.map((a) => `${a.id}:${a.name}`).join('|');
   const appSelect =
     activeApps.length > 0
-      ? `<select id="dash-launch-select">${activeApps
+      ? `<select id="dash-launch-select" data-sig="${escapeHtml(appSig)}">${activeApps
           .map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`)
           .join('')}</select>
          <button class="primary" id="btn-launch-selected">Запустить (Gatekeeper)</button>`
@@ -260,12 +286,12 @@ function renderDashBannerInner(s: HealthStatus | null): string {
 
   return `
     <div class="status-banner">
-      <div>
+      <div id="dash-banner-status">
         <div class="pill ${state}">${labelMap[state] || state}</div>
         ${s?.last_error ? `<div class="msg err">${escapeHtml(s.last_error)}</div>` : ''}
       </div>
       <div class="row">
-        ${appSelect}
+        <span id="dash-launch-wrap" class="row">${appSelect}</span>
         <button class="${isOn ? 'danger' : 'secondary'}" id="btn-toggle-isolation">${isOn ? 'Отключить' : 'Включить'}</button>
       </div>
     </div>
@@ -408,13 +434,49 @@ function patchDashboardLive() {
   const diag = document.getElementById('dash-diagram');
   const metrics = document.getElementById('dash-metrics');
   if (banner) {
-    const prevSel = (document.getElementById('dash-launch-select') as HTMLSelectElement | null)?.value;
-    banner.innerHTML = renderDashBannerInner(status);
-    if (prevSel) {
-      const sel = document.getElementById('dash-launch-select') as HTMLSelectElement | null;
-      if (sel) sel.value = prevSel;
+    const statusBox = document.getElementById('dash-banner-status');
+    const toggleBtn = document.getElementById('btn-toggle-isolation');
+    const launchWrap = document.getElementById('dash-launch-wrap');
+    const curSel = document.getElementById('dash-launch-select') as HTMLSelectElement | null;
+
+    if (statusBox && toggleBtn && launchWrap) {
+      const s = status;
+      const state = s?.state ?? 'stopped';
+      const isOn = Boolean(s?.enabled || (s?.state && s.state !== 'stopped'));
+      const labelMap: Record<string, string> = {
+        healthy: 'ЦЕПОЧКА ЗДОРОВА (FAIL-CLOSED)',
+        unhealthy: 'НЕЗДОРОВА — ТРАФИК ЗАБЛОКИРОВАН',
+        stopped: 'ИЗОЛЯЦИЯ ОТКЛЮЧЕНА / СЛУЖБА НЕДОСТУПНА',
+        degraded: 'ДЕГРАДАЦИЯ',
+      };
+      statusBox.innerHTML = `<div class="pill ${state}">${labelMap[state] || state}</div>${s?.last_error ? `<div class="msg err">${escapeHtml(s.last_error)}</div>` : ''}`;
+      toggleBtn.className = isOn ? 'danger' : 'secondary';
+      toggleBtn.textContent = isOn ? 'Отключить' : 'Включить';
+
+      // Only rebuild the dropdown if the active ProtectedApps list actually changed AND the select is not open/focused.
+      const activeApps = (config?.protected_apps || []).filter((a) => a.enabled);
+      const nextSig = activeApps.map((a) => `${a.id}:${a.name}`).join('|');
+      const curSig = curSel?.dataset.sig || '';
+      const isFocused = document.activeElement?.id === 'dash-launch-select';
+      if (!isFocused && nextSig !== curSig) {
+        const prevVal = curSel?.value || '';
+        launchWrap.innerHTML =
+          activeApps.length > 0
+            ? `<select id="dash-launch-select" data-sig="${escapeHtml(nextSig)}">${activeApps
+                .map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`)
+                .join('')}</select>
+               <button class="primary" id="btn-launch-selected">Запустить (Gatekeeper)</button>`
+            : '';
+        const newSel = document.getElementById('dash-launch-select') as HTMLSelectElement | null;
+        if (newSel && prevVal && activeApps.some((a) => a.id === prevVal)) {
+          newSel.value = prevVal;
+        }
+        bindDashBannerButtons();
+      }
+    } else {
+      banner.innerHTML = renderDashBannerInner(status);
+      bindDashBannerButtons();
     }
-    bindDashBannerButtons();
   }
   if (diag) {
     diag.innerHTML = renderSystemDiagram(status);
@@ -465,6 +527,24 @@ function renderDashboard(): string {
     <div class="card">
       <h2>Состояние слоёв</h2>
       <div id="dash-metrics">${renderDashMetricsInner(s)}</div>
+    </div>
+
+    <div class="card" id="dash-autostart">
+      <h2>Автозапуск Windows</h2>
+      <div class="mode-list" style="margin-bottom:8px">
+        <label class="mode-option">
+          <input type="checkbox" id="chk-autostart-ui" ${autostartStatus?.ui_enabled ? 'checked' : ''} />
+          <span><strong>Интерфейс в системном трее</strong> — запускать <code>bubbled-ui.exe --minimized</code> при входе в Windows</span>
+        </label>
+        <label class="mode-option">
+          <input type="checkbox" id="chk-autostart-svc" ${autostartStatus?.service_enabled ? 'checked' : ''} />
+          <span><strong>Фоновая служба BubbleDoubleSvc</strong> — автоматический старт изоляции и туннеля при загрузке ОС</span>
+        </label>
+      </div>
+      <p style="color:var(--muted);margin:0;font-size:12px">
+        Если изоляция включена, WFP-фильтры активны с момента загрузки Windows — отключать автозапуск службы рекомендуется только при выключенной изоляции.
+      </p>
+      ${autostartStatus?.service_error ? `<div class="msg err">${escapeHtml(autostartStatus.service_error)}</div>` : ''}
     </div>
   `;
 }
@@ -775,7 +855,10 @@ function ensureShell() {
     btn.onclick = async () => {
       activeTab = btn.dataset.tab as Tab;
       flashMsg = null;
-      if (activeTab === 'dashboard' || activeTab === 'protected' || activeTab === 'direct') await loadConfig();
+      if (activeTab === 'dashboard') {
+        await Promise.all([loadConfig(), loadAutostart()]);
+      }
+      if (activeTab === 'protected' || activeTab === 'direct') await loadConfig();
       if (activeTab === 'vpn') {
         await Promise.all([loadConfig(), loadVLESS()]);
       }
@@ -891,6 +974,32 @@ function bindEvents() {
         setFlash('ok', 'Режим маршрутизации применён.');
       } catch (e) {
         setFlash('err', String(e));
+      }
+    };
+  }
+
+  const chkAutoUI = byId('chk-autostart-ui') as HTMLInputElement | null;
+  if (chkAutoUI) {
+    chkAutoUI.onchange = async () => {
+      try {
+        autostartStatus = await backend().SetUIAutostart(chkAutoUI.checked);
+        setFlash('ok', chkAutoUI.checked ? 'Автозапуск интерфейса в трей включён.' : 'Автозапуск интерфейса отключён.');
+      } catch (e) {
+        chkAutoUI.checked = !chkAutoUI.checked;
+        setFlash('err', `Ошибка настройки автозапуска интерфейса: ${e}`);
+      }
+    };
+  }
+
+  const chkAutoSvc = byId('chk-autostart-svc') as HTMLInputElement | null;
+  if (chkAutoSvc) {
+    chkAutoSvc.onchange = async () => {
+      try {
+        autostartStatus = await backend().SetServiceAutostart(chkAutoSvc.checked);
+        setFlash('ok', chkAutoSvc.checked ? 'Автозапуск службы BubbleDoubleSvc включён.' : 'Автозапуск службы переключён в ручной режим.');
+      } catch (e) {
+        chkAutoSvc.checked = !chkAutoSvc.checked;
+        setFlash('err', `Ошибка настройки автозапуска службы: ${e}`);
       }
     };
   }
@@ -1121,7 +1230,7 @@ function bindEvents() {
 }
 
 (async () => {
-  await loadConfig();
+  await Promise.all([loadConfig(), loadAutostart()]);
   renderContent(true);
   await refreshStatus(false);
   setInterval(() => refreshStatus(true), 2500);

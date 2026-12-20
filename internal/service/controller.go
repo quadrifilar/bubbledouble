@@ -27,6 +27,7 @@ import (
 	"github.com/bubbledouble/bubbledouble/internal/watchdog"
 	"github.com/bubbledouble/bubbledouble/internal/wfp"
 	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/bubbledouble/bubbledouble/pkg/autostart"
 )
 
 // Options configures runtime service behavior and optional lab/VPS test flags.
@@ -761,6 +762,26 @@ func (c *Controller) registerIPC() {
 			return nil, err
 		}
 		return c.watchdog.CheckOnce(ctx), nil
+	})
+
+	c.ipcSrv.Handle("service.autostart_get", func(ctx context.Context, _ []byte) (any, error) {
+		enabled, err := autostart.IsServiceAutoStart(api.ServiceName)
+		if err != nil {
+			return nil, err
+		}
+		return api.SetAutostartParams{Enabled: enabled}, nil
+	})
+
+	c.ipcSrv.Handle("service.autostart_set", func(ctx context.Context, raw []byte) (any, error) {
+		var p api.SetAutostartParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("invalid params: %w", err)
+		}
+		if err := autostart.SetServiceAutoStart(api.ServiceName, p.Enabled); err != nil {
+			return nil, err
+		}
+		c.logger.Logf("service", "updated Windows service autostart: enabled=%v", p.Enabled)
+		return api.SetAutostartParams{Enabled: p.Enabled}, nil
 	})
 
 	c.ipcSrv.Handle("doctor.run", func(ctx context.Context, _ []byte) (any, error) {

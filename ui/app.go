@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/bubbledouble/bubbledouble/pkg/autostart"
 	"github.com/bubbledouble/bubbledouble/pkg/ipcclient"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -206,6 +207,47 @@ func (a *App) SaveProtectedApps(apps []api.ProtectedApp, watchdogKill bool, fail
 		WatchdogFailThreshold: &failThreshold,
 	}, &cfg)
 	return cfg, err
+}
+
+func (a *App) GetAutostartStatus() (api.AutostartStatus, error) {
+	uiEnabled, err := autostart.IsUIEnabled()
+	st := api.AutostartStatus{
+		UIEnabled: uiEnabled,
+	}
+	if err != nil {
+		st.ServiceError = err.Error()
+	}
+
+	ctx, cancel := a.callCtx()
+	defer cancel()
+	var svcRes api.SetAutostartParams
+	if svcErr := a.client.Call(ctx, "service.autostart_get", nil, &svcRes); svcErr != nil {
+		st.ServiceError = svcErr.Error()
+	} else {
+		st.ServiceEnabled = svcRes.Enabled
+	}
+	return st, nil
+}
+
+func (a *App) SetUIAutostart(enabled bool) (api.AutostartStatus, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return api.AutostartStatus{}, fmt.Errorf("resolve executable path: %w", err)
+	}
+	if err := autostart.SetUIEnabled(enabled, exePath); err != nil {
+		return api.AutostartStatus{}, err
+	}
+	return a.GetAutostartStatus()
+}
+
+func (a *App) SetServiceAutostart(enabled bool) (api.AutostartStatus, error) {
+	ctx, cancel := a.callCtx()
+	defer cancel()
+	var svcRes api.SetAutostartParams
+	if err := a.client.Call(ctx, "service.autostart_set", api.SetAutostartParams{Enabled: enabled}, &svcRes); err != nil {
+		return api.AutostartStatus{}, err
+	}
+	return a.GetAutostartStatus()
 }
 
 func (a *App) LaunchProtectedApp(appID string) (api.GatekeeperDecision, error) {
