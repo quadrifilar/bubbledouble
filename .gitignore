@@ -11,13 +11,14 @@
 /ui/frontend/dist/
 /ui/frontend/wailsjs/
 
-# Local secrets & runtime configs (NEVER commit)
+# Local secrets, test logs & runtime configs (NEVER commit)
 *.dpapi
 *credentials*
 *secret*
 *.log
 sing-box.json
 bubble.zip
+docs/DEPLOY-TEST-RESULTS.md
 
 # IDE / OS
 .vscode/

@@ -57,8 +57,11 @@ const (
 
 	fwpConditionFlagIsLoopback = 0x00000001
 
-	fwpEAlreadyExists = 0x80320009
-	fwpENotFound      = 0x80320008
+	fwpEFilterNotFound   = 0x80320003
+	fwpEProviderNotFound = 0x80320005
+	fwpESubLayerNotFound = 0x80320007
+	fwpENotFound         = 0x80320008
+	fwpEAlreadyExists    = 0x80320009
 
 	ipProtoTCP = 6
 	ipProtoUDP = 17
@@ -157,18 +160,13 @@ type fwpV4AddrAndMask struct {
 	mask uint32
 }
 
-type fwpmFilterEnumTemplate0 struct {
-	providerKey             *windows.GUID
-	layerKey                windows.GUID
-	enumType                uint32
-	flags                   uint32
-	providerContextTemplate uintptr
-	numFilterConditions     uint32
-	_                       uint32
-	filterCondition         uintptr
-	actionMask              uint32
-	_                       uint32
-	calloutKey              *windows.GUID
+func isNotFound(code uintptr) bool {
+	switch code {
+	case fwpEFilterNotFound, fwpEProviderNotFound, fwpESubLayerNotFound, fwpENotFound:
+		return true
+	default:
+		return false
+	}
 }
 
 // Manager controls BubbleDouble's dedicated WFP sublayer atomically.
@@ -511,12 +509,12 @@ func (m *Manager) RemoveAll() error {
 	}
 
 	r1, _, _ := procFwpmSubLayerDeleteByKey0.Call(engine, uintptr(unsafe.Pointer(&sublayerGUID)))
-	if r1 != 0 && r1 != fwpENotFound {
+	if r1 != 0 && !isNotFound(r1) {
 		return fmt.Errorf("FwpmSubLayerDeleteByKey0: 0x%x", r1)
 	}
 
 	r1, _, _ = procFwpmProviderDeleteByKey0.Call(engine, uintptr(unsafe.Pointer(&providerGUID)))
-	if r1 != 0 && r1 != fwpENotFound {
+	if r1 != 0 && !isNotFound(r1) {
 		return fmt.Errorf("FwpmProviderDeleteByKey0: 0x%x", r1)
 	}
 
@@ -537,7 +535,7 @@ func (m *Manager) Status() (Status, error) {
 
 	var subPtr uintptr
 	r1, _, _ := procFwpmSubLayerGetByKey0.Call(engine, uintptr(unsafe.Pointer(&sublayerGUID)), uintptr(unsafe.Pointer(&subPtr)))
-	if r1 == fwpENotFound {
+	if isNotFound(r1) {
 		return Status{Active: false, FilterCount: 0}, nil
 	}
 	if r1 != 0 {
@@ -585,13 +583,15 @@ func ensureProviderAndSublayer(engine uintptr) error {
 
 func addFilter(engine uintptr, name string, layer windows.GUID, flags uint32, action uint32, weight uint8, conds []fwpmFilterCondition0) error {
 	namePtr, _ := windows.UTF16PtrFromString(name)
+	// FWP_UINT64 (pointer to uint64) is accepted for both PERSISTENT and BOOTTIME filters.
+	weightVal := uint64(weight)
 	f := fwpmFilter0{
 		displayData: fwpmDisplayData0{name: namePtr, description: namePtr},
 		flags:       flags,
 		providerKey: &providerGUID,
 		layerKey:    layer,
 		subLayerKey: sublayerGUID,
-		weight:      fwpValue0{typ: fwpUint8, value: uint64(weight)},
+		weight:      fwpValue0{typ: fwpUint64, value: uint64(uintptr(unsafe.Pointer(&weightVal)))},
 		action:      fwpmAction0{typ: action},
 	}
 	if len(conds) > 0 {
@@ -600,11 +600,12 @@ func addFilter(engine uintptr, name string, layer windows.GUID, flags uint32, ac
 	}
 	var id uint64
 	r1, _, _ := procFwpmFilterAdd0.Call(engine, uintptr(unsafe.Pointer(&f)), 0, uintptr(unsafe.Pointer(&id)))
+	runtime.KeepAlive(&weightVal)
+	runtime.KeepAlive(conds)
+	runtime.KeepAlive(namePtr)
 	if r1 != 0 {
 		return fmt.Errorf("FwpmFilterAdd0(%s): 0x%x", name, r1)
 	}
-	runtime.KeepAlive(conds)
-	runtime.KeepAlive(namePtr)
 	return nil
 }
 
@@ -615,7 +616,7 @@ func deleteOwnFilters(engine uintptr) error {
 	}
 	for _, id := range ids {
 		r1, _, _ := procFwpmFilterDeleteById0.Call(engine, uintptr(id))
-		if r1 != 0 && r1 != fwpENotFound {
+		if r1 != 0 && !isNotFound(r1) {
 			return fmt.Errorf("FwpmFilterDeleteById0(%d): 0x%x", id, r1)
 		}
 	}
@@ -623,12 +624,10 @@ func deleteOwnFilters(engine uintptr) error {
 }
 
 func listOwnFilterIDs(engine uintptr) ([]uint64, error) {
-	tmpl := fwpmFilterEnumTemplate0{
-		providerKey: &providerGUID,
-		actionMask:  0xFFFFFFFF,
-	}
+	// Pass NULL (0) as enumTemplate to enumerate all filters across all layers (including BOOTTIME)
+	// without triggering FWP_E_LAYER_NOT_FOUND, then filter by our provider/sublayer GUIDs in Go.
 	var enumHandle uintptr
-	r1, _, _ := procFwpmFilterCreateEnumHnd0.Call(engine, uintptr(unsafe.Pointer(&tmpl)), uintptr(unsafe.Pointer(&enumHandle)))
+	r1, _, _ := procFwpmFilterCreateEnumHnd0.Call(engine, 0, uintptr(unsafe.Pointer(&enumHandle)))
 	if r1 != 0 {
 		return nil, fmt.Errorf("FwpmFilterCreateEnumHandle0: 0x%x", r1)
 	}
@@ -653,7 +652,10 @@ func listOwnFilterIDs(engine uintptr) ([]uint64, error) {
 		}
 		slice := unsafe.Slice(entriesPtr, numReturned)
 		for _, f := range slice {
-			if f != nil {
+			if f == nil {
+				continue
+			}
+			if f.subLayerKey == sublayerGUID || (f.providerKey != nil && *f.providerKey == providerGUID) {
 				ids = append(ids, f.filterId)
 			}
 		}

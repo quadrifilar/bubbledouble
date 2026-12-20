@@ -22,7 +22,6 @@ func TestWin64StructLayouts(t *testing.T) {
 		{"fwpmFilterCondition0", unsafe.Sizeof(fwpmFilterCondition0{}), 40},
 		{"fwpmAction0", unsafe.Sizeof(fwpmAction0{}), 20},
 		{"fwpmFilter0", unsafe.Sizeof(fwpmFilter0{}), 192},
-		{"fwpmFilterEnumTemplate0", unsafe.Sizeof(fwpmFilterEnumTemplate0{}), 72},
 		{"fwpV4AddrAndMask", unsafe.Sizeof(fwpV4AddrAndMask{}), 8},
 	}
 	for _, c := range checks {
