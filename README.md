@@ -92,7 +92,7 @@
 Откройте **PowerShell** и выполните команду (при необходимости скрипт сам запросит права Администратора через UAC):
 
 ```powershell
-irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1 | iex
 ```
 
 > Скрипт **сам скачает и настроит всё необходимое** — ничего искать вручную не нужно:
@@ -104,10 +104,10 @@ irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.
 **Полезные флаги установки:**
 ```powershell
 # Дополнительно скачать официальный xray.exe (если ваша подписка VLESS использует xhttp):
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1))) -WithXray
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1))) -WithXray
 
 # Установить без добавления UI в автозапуск:
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1))) -NoAutostart
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1))) -NoAutostart
 
 # Офлайн/локальная установка из уже собранной папки dist\:
 .\scripts\install.ps1 -LocalDist .\dist
@@ -196,7 +196,7 @@ sc.exe start BubbleDoubleSvc
 Полное удаление одной строчкой (PowerShell от имени Администратора — снимает WFP, удаляет службу, автозапуск и файлы):
 
 ```powershell
-irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/uninstall.ps1 | iex
 ```
 
 *(Добавьте `-PurgeData`, чтобы удалить также `C:\ProgramData\BubbleDouble` с конфигом и логами.)*

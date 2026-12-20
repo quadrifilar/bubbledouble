@@ -9,11 +9,11 @@
 
 .EXAMPLE
     # One-line install from GitHub:
-    irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1 | iex
+    irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1 | iex
 
 .EXAMPLE
     # Install with optional xray.exe fallback (for xhttp VLESS nodes):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/install.ps1))) -WithXray
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1))) -WithXray
 
 .EXAMPLE
     # Offline / local install from a prebuilt dist\ directory:
@@ -21,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = $(if ($env:BUBBLEDOUBLE_REPO) { $env:BUBBLEDOUBLE_REPO } else { "<OWNER>/bubbledouble" }),
+    [string]$Repo = $(if ($env:BUBBLEDOUBLE_REPO) { $env:BUBBLEDOUBLE_REPO } else { "bubbledouble/bubbledouble" }),
     [string]$Version = "latest",
     [string]$InstallDir = "$env:ProgramFiles\BubbleDouble",
     [string]$LocalDist = "",
@@ -66,9 +66,6 @@ function Assert-AdminOrElevate {
     $scriptFile = $PSCommandPath
     if (-not $scriptFile -or -not (Test-Path $scriptFile)) {
         # Running via `irm ... | iex`: persist a temporary copy so the elevated process can execute it.
-        if ($Repo -eq "<OWNER>/bubbledouble") {
-            throw "Replace <OWNER> with the GitHub repository owner before running (or set `$env:BUBBLEDOUBLE_REPO='owner/bubbledouble')."
-        }
         $scriptFile = Join-Path $env:TEMP "bubbledouble-install.ps1"
         $rawUrl = "https://raw.githubusercontent.com/$Repo/main/scripts/install.ps1"
         Invoke-WebRequest -Uri $rawUrl -OutFile $scriptFile -UseBasicParsing
@@ -235,9 +232,6 @@ try {
             }
         }
     } else {
-        if ($Repo -eq "<OWNER>/bubbledouble") {
-            throw "Please replace <OWNER> with the GitHub username/organization in the install URL (or pass -Repo 'owner/bubbledouble')."
-        }
         $headers = @{ "User-Agent" = "BubbleDouble-Installer/1.0" }
         $apiUrl = if ($Version -eq "latest") {
             "https://api.github.com/repos/$Repo/releases/latest"

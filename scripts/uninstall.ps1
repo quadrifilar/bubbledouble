@@ -3,11 +3,11 @@
     Cleanly uninstalls BubbleDouble, strips all WFP kill-switch filters, and restores host networking.
 
 .EXAMPLE
-    irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/uninstall.ps1 | iex
+    irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/uninstall.ps1 | iex
 
 .EXAMPLE
     # Also delete C:\ProgramData\BubbleDouble (config, encrypted secrets, logs):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/<OWNER>/bubbledouble/main/scripts/uninstall.ps1))) -PurgeData
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/uninstall.ps1))) -PurgeData
 #>
 [CmdletBinding()]
 param(
