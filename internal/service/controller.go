@@ -238,6 +238,8 @@ func (c *Controller) applyIsolation(ctx context.Context) error {
 		c.logger.Logf("service", "WARNING: TEST MODE RDP bypass enabled (cidrs=%v) — DO NOT USE IN PRODUCTION", rdpCIDRs)
 	}
 
+	c.relay.SetBypassTUN(!(cfg.VLESSEnabled && activeVLESS != nil && cfg.ProxyDetourVLESS))
+
 	// Step 1: Apply fail-closed WFP BEFORE starting TUN (no leak window during startup).
 	prePolicy := c.buildWFPPolicy(cfg, creds, activeVLESS, 0)
 	if err := c.wfpMgr.Apply(prePolicy); err != nil {
@@ -336,6 +338,32 @@ func (c *Controller) registerIPC() {
 		if err != nil {
 			return api.ProxyTestResult{OK: false, Error: err.Error()}, nil
 		}
+		probeIP := resolveFirstIPv4(creds.Host)
+		if probeIP == nil {
+			return api.ProxyTestResult{OK: false, Error: fmt.Sprintf("cannot resolve IPv4 for proxy host %q", creds.Host)}, nil
+		}
+
+		// Temporarily permit the candidate proxy IP:port in WFP alongside the existing proxy
+		// so test-proxy succeeds even while fail-closed WFP + TUN are active.
+		c.mu.RLock()
+		wasEnabled := c.cfg.Enabled
+		oldCfg := c.cfg
+		oldSec := c.sec
+		activeVLESS := c.findActiveVLESSLocked()
+		c.mu.RUnlock()
+
+		if wasEnabled {
+			luid, _ := singbox.LookupInterfaceLUID(api.TunInterface)
+			pol := c.buildWFPPolicy(oldCfg, oldSec.Proxy, activeVLESS, luid)
+			pol.ExtraProxyIP = probeIP
+			pol.ExtraProxyPort = uint16(creds.Port)
+			_ = c.wfpMgr.Apply(pol)
+			defer func() {
+				luid2, _ := singbox.LookupInterfaceLUID(api.TunInterface)
+				_ = c.wfpMgr.Apply(c.buildWFPPolicy(oldCfg, oldSec.Proxy, activeVLESS, luid2))
+			}()
+		}
+
 		tCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		exitIP, lat, err := bridge.ProbeExitIP(tCtx, creds)
@@ -369,15 +397,17 @@ func (c *Controller) registerIPC() {
 
 		if wasEnabled {
 			luid, _ := singbox.LookupInterfaceLUID(api.TunInterface)
-			cp := creds
-			_ = c.wfpMgr.Apply(c.buildWFPPolicy(oldCfg, &cp, activeVLESS, luid))
+			pol := c.buildWFPPolicy(oldCfg, oldSec.Proxy, activeVLESS, luid)
+			pol.ExtraProxyIP = newIP
+			pol.ExtraProxyPort = uint16(creds.Port)
+			_ = c.wfpMgr.Apply(pol)
 		}
 
 		tCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		exitIP, lat, probeErr := bridge.ProbeExitIP(tCtx, creds)
 		cancel()
 		if probeErr != nil {
-			if wasEnabled && oldSec.Proxy != nil {
+			if wasEnabled {
 				luid, _ := singbox.LookupInterfaceLUID(api.TunInterface)
 				_ = c.wfpMgr.Apply(c.buildWFPPolicy(oldCfg, oldSec.Proxy, activeVLESS, luid))
 			}

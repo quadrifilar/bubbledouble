@@ -8,8 +8,10 @@ import "net"
 type Policy struct {
 	ServiceExePath    string   // Full path to bubbled-svc.exe (allowed to reach ProxyIP:ProxyPort)
 	SingBoxExePath    string   // Full path to sing-box.exe (only allowed egress if AllowSingBoxDirect)
-	ProxyIP           net.IP   // Resolved IPv4 of purchased SOCKS5 proxy
-	ProxyPort         uint16   // Port of purchased SOCKS5 proxy
+	ProxyIP            net.IP   // Resolved IPv4 of purchased SOCKS5 proxy
+	ProxyPort          uint16   // Port of purchased SOCKS5 proxy
+	ExtraProxyIP       net.IP   // Temporary probe IPv4 allowed for bubbled-svc.exe during test-proxy/set-proxy
+	ExtraProxyPort     uint16   // Temporary probe port allowed during test-proxy/set-proxy
 	TunLUID           uint64   // Wintun interface LUID (0 if TUN not yet up)
 	AllowLAN          bool     // Allow RFC1918 + DHCP on physical interfaces
 	AllowSingBoxDirect bool    // True ONLY when user configured direct exceptions

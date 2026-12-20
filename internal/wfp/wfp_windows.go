@@ -44,12 +44,12 @@ const (
 	fwpActionBlock  = 0x00001001
 	fwpActionPermit = 0x00001002
 
-	fwpUint8         = 1
-	fwpUint16        = 2
-	fwpUint32        = 3
-	fwpUint64        = 4
-	fwpByteBlobType  = 11
-	fwpV4AddrMask    = 0x101
+	fwpUint8        = 1
+	fwpUint16       = 2
+	fwpUint32       = 3
+	fwpUint64       = 4
+	fwpByteBlobType = 12
+	fwpV4AddrMask   = 0x100
 
 	fwpMatchEqual        = 0
 	fwpMatchFlagsAllSet  = 6
@@ -342,15 +342,22 @@ func (m *Manager) Apply(p Policy) error {
 		}
 	}
 
-	// 6. PERMIT bubbled-svc.exe -> <ProxyIP>:<ProxyPort> TCP (weight 12).
-	if p.ServiceExePath != "" && p.ProxyIP != nil && p.ProxyPort > 0 {
-		if ip4 := p.ProxyIP.To4(); ip4 != nil {
-			appBlob, freeApp, err := getAppIDBlob(p.ServiceExePath)
-			if err != nil {
-				return fmt.Errorf("get AppId for service %q: %w", p.ServiceExePath, err)
-			}
-			defer freeApp()
+	// 6. PERMIT bubbled-svc.exe -> <ProxyIP>:<ProxyPort> (and optional ExtraProxyIP during probe) TCP (weight 12).
+	if p.ServiceExePath != "" && ((p.ProxyIP != nil && p.ProxyPort > 0) || (p.ExtraProxyIP != nil && p.ExtraProxyPort > 0)) {
+		appBlob, freeApp, err := getAppIDBlob(p.ServiceExePath)
+		if err != nil {
+			return fmt.Errorf("get AppId for service %q: %w", p.ServiceExePath, err)
+		}
+		defer freeApp()
 
+		addProxyPermit := func(label string, ip net.IP, port uint16) error {
+			if ip == nil || port == 0 {
+				return nil
+			}
+			ip4 := ip.To4()
+			if ip4 == nil {
+				return nil
+			}
 			addrMask := &fwpV4AddrAndMask{
 				addr: binary.BigEndian.Uint32(ip4),
 				mask: 0xFFFFFFFF,
@@ -370,7 +377,7 @@ func (m *Manager) Apply(p Policy) error {
 				{
 					fieldKey:       condIPRemotePort,
 					matchType:      fwpMatchEqual,
-					conditionValue: fwpValue0{typ: fwpUint16, value: uint64(p.ProxyPort)},
+					conditionValue: fwpValue0{typ: fwpUint16, value: uint64(port)},
 				},
 				{
 					fieldKey:       condIPProtocol,
@@ -378,7 +385,14 @@ func (m *Manager) Apply(p Policy) error {
 					conditionValue: fwpValue0{typ: fwpUint8, value: ipProtoTCP},
 				},
 			}
-			if err := addFilter(engine, "BubbleDouble Allow Service to SOCKS5 Proxy", layerALEAuthConnectV4, fwpmFilterFlagPersistent, fwpActionPermit, 12, conds); err != nil {
+			return addFilter(engine, label, layerALEAuthConnectV4, fwpmFilterFlagPersistent, fwpActionPermit, 12, conds)
+		}
+
+		if err := addProxyPermit("BubbleDouble Allow Service to SOCKS5 Proxy", p.ProxyIP, p.ProxyPort); err != nil {
+			return err
+		}
+		if p.ExtraProxyIP != nil && p.ExtraProxyPort > 0 && (!p.ExtraProxyIP.Equal(p.ProxyIP) || p.ExtraProxyPort != p.ProxyPort) {
+			if err := addProxyPermit("BubbleDouble Allow Service to Candidate SOCKS5 Proxy", p.ExtraProxyIP, p.ExtraProxyPort); err != nil {
 				return err
 			}
 		}

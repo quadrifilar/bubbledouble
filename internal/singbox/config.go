@@ -203,8 +203,25 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 		"strict_route":   true,
 		"stack":          "system",
 	}
+
+	// Exclude direct upstream proxy/VLESS IPs and optional RDP test CIDRs at the OS route table level
+	// so bubbled-svc.exe reaches the purchased SOCKS5 straight out the physical NIC without looping into TUN.
+	var routeExcludes []string
+	if cfg.ProxyHost != "" && !(vlessActive && cfg.ProxyDetourVLESS) {
+		if ip := net.ParseIP(cfg.ProxyHost); ip != nil && ip.To4() != nil {
+			routeExcludes = append(routeExcludes, ip.String()+"/32")
+		}
+	}
+	if vlessActive {
+		if ip := net.ParseIP(activeVLESS.Server); ip != nil && ip.To4() != nil {
+			routeExcludes = append(routeExcludes, ip.String()+"/32")
+		}
+	}
 	if cfg.TestAllowRDP && len(rdpExclude) > 0 {
-		tunInbound["route_exclude_address"] = rdpExclude
+		routeExcludes = append(routeExcludes, rdpExclude...)
+	}
+	if excl := normalizeCIDRs(routeExcludes); len(excl) > 0 {
+		tunInbound["route_exclude_address"] = excl
 	}
 
 	doc := map[string]any{

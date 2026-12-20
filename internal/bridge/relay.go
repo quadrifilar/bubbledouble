@@ -47,7 +47,8 @@ type Relay struct {
 	retries   int
 	logf      LogFunc
 
-	upstream atomic.Pointer[api.ProxyCredentials]
+	upstream  atomic.Pointer[api.ProxyCredentials]
+	bypassTUN atomic.Bool
 
 	mu       sync.Mutex
 	socksLn  net.Listener
@@ -61,12 +62,20 @@ func NewRelay(socksAddr, httpAddr string, logf LogFunc) *Relay {
 	if logf == nil {
 		logf = func(string, string, ...any) {}
 	}
-	return &Relay{
+	r := &Relay{
 		socksAddr: socksAddr,
 		httpAddr:  httpAddr,
 		retries:   defaultRetries,
 		logf:      logf,
 	}
+	r.bypassTUN.Store(true)
+	return r
+}
+
+// SetBypassTUN controls whether upstream proxy dials bind directly to the physical non-TUN NIC.
+// Keep true for direct proxy reachability; set false only when ProxyDetourVLESS is enabled.
+func (r *Relay) SetBypassTUN(bypass bool) {
+	r.bypassTUN.Store(bypass)
 }
 
 // SetUpstream atomically swaps upstream SOCKS5 credentials without restarting listeners.
@@ -185,14 +194,20 @@ func ensureLoopback(addr string) error {
 	return nil
 }
 
-// DialUpstreamWithRetries connects to destHost:destPort through the upstream SOCKS5 proxy.
+// DialUpstreamWithRetries connects to destHost:destPort through the upstream SOCKS5 proxy,
+// binding the upstream TCP socket directly to the physical non-TUN interface on Windows.
 func DialUpstreamWithRetries(ctx context.Context, creds api.ProxyCredentials, destHost string, destPort int, retries int) (net.Conn, error) {
+	return DialUpstreamWithOptions(ctx, creds, destHost, destPort, retries, true)
+}
+
+// DialUpstreamWithOptions allows controlling whether the upstream TCP socket bypasses BubbleDoubleTUN.
+func DialUpstreamWithOptions(ctx context.Context, creds api.ProxyCredentials, destHost string, destPort int, retries int, bypassTUN bool) (net.Conn, error) {
 	if retries < 1 {
 		retries = 1
 	}
 	var lastErr error
 	for attempt := 0; attempt < retries; attempt++ {
-		conn, err := dialUpstreamOnce(ctx, creds, destHost, destPort)
+		conn, err := dialUpstreamOnce(ctx, creds, destHost, destPort, bypassTUN)
 		if err == nil {
 			return conn, nil
 		}
@@ -213,9 +228,8 @@ func DialUpstreamWithRetries(ctx context.Context, creds api.ProxyCredentials, de
 	return nil, lastErr
 }
 
-func dialUpstreamOnce(ctx context.Context, creds api.ProxyCredentials, destHost string, destPort int) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: handshakeTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", creds.Address())
+func dialUpstreamOnce(ctx context.Context, creds api.ProxyCredentials, destHost string, destPort int, bypassTUN bool) (net.Conn, error) {
+	conn, err := dialUpstreamTCP(ctx, creds.Address(), handshakeTimeout, bypassTUN)
 	if err != nil {
 		return nil, fmt.Errorf("dial upstream %s: %w", creds.Address(), err)
 	}
@@ -354,7 +368,7 @@ func ProbeUpstream(ctx context.Context, creds api.ProxyCredentials, probeTarget 
 		return 0, fmt.Errorf("invalid probe port %q: %w", portStr, err)
 	}
 	start := time.Now()
-	conn, err := dialUpstreamOnce(ctx, creds, host, port)
+	conn, err := dialUpstreamOnce(ctx, creds, host, port, true)
 	if err != nil {
 		return 0, err
 	}
@@ -470,7 +484,7 @@ func (r *Relay) handleSocks5(client net.Conn) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
-	up, err := DialUpstreamWithRetries(ctx, *creds, destHost, destPort, r.retries)
+	up, err := DialUpstreamWithOptions(ctx, *creds, destHost, destPort, r.retries, r.bypassTUN.Load())
 	cancel()
 	if err != nil {
 		r.logf("relay", "CONNECT %s:%d failed: %v", destHost, destPort, err)
@@ -516,7 +530,7 @@ func (r *Relay) handleHTTP(client net.Conn) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
-		up, err := DialUpstreamWithRetries(ctx, *creds, host, port, r.retries)
+		up, err := DialUpstreamWithOptions(ctx, *creds, host, port, r.retries, r.bypassTUN.Load())
 		cancel()
 		if err != nil {
 			r.logf("relay", "HTTP CONNECT %s:%d failed: %v", host, port, err)
@@ -548,7 +562,7 @@ func (r *Relay) handleHTTP(client net.Conn) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
-	up, err := DialUpstreamWithRetries(ctx, *creds, host, port, r.retries)
+	up, err := DialUpstreamWithOptions(ctx, *creds, host, port, r.retries, r.bypassTUN.Load())
 	cancel()
 	if err != nil {
 		_, _ = client.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))

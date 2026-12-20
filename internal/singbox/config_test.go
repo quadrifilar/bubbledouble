@@ -81,8 +81,8 @@ func TestBuildConfigTestAllowRDPExcludeAddress(t *testing.T) {
 	inbounds := doc["inbounds"].([]any)
 	tun := inbounds[0].(map[string]any)
 	excl, ok := tun["route_exclude_address"].([]any)
-	if !ok || len(excl) != 1 || excl[0] != "198.51.100.7/32" {
-		t.Fatalf("expected route_exclude_address=[198.51.100.7/32], got %v", tun["route_exclude_address"])
+	if !ok || len(excl) != 2 || excl[0] != "203.0.113.42/32" || excl[1] != "198.51.100.7/32" {
+		t.Fatalf("expected route_exclude_address=[203.0.113.42/32, 198.51.100.7/32], got %v", tun["route_exclude_address"])
 	}
 }
 
