@@ -1,0 +1,26 @@
+# Binaries and build outputs
+/bin/
+/dist/
+*.exe
+*.dll
+*.wfw
+
+# Wails / Frontend
+/ui/build/bin/
+/ui/frontend/node_modules/
+/ui/frontend/dist/
+/ui/frontend/wailsjs/
+
+# Local secrets & runtime configs (NEVER commit)
+*.dpapi
+*credentials*
+*secret*
+*.log
+sing-box.json
+bubble.zip
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

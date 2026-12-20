@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-linux:
+    name: Go Vet, Unit Tests & sing-box Schema Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Go vet & unit tests
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Validate sing-box v1.14.10 schema
+        run: |
+          curl -fsSL https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-linux-amd64.tar.gz -o /tmp/sb.tar.gz
+          tar -xzf /tmp/sb.tar.gz -C /tmp
+          SINGBOX_CHECK_BIN=/tmp/sing-box-1.14.10-linux-amd64/sing-box go test -v ./internal/singbox -run TestSingBoxBinarySchemaCheck
+
+      - name: Setup Node.js & build UI frontend
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build frontend
+        working-directory: ui/frontend
+        run: |
+          npm ci
+          npm run build
+
+  build-windows:
+    name: Build & Test Windows x64 Binaries
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Windows tests (incl. Win64 WFP struct layout checks)
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Build frontend
+        working-directory: ui/frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-s -w" -o dist/bubbled-svc.exe ./cmd/bubbled-svc
+          go build -trimpath -ldflags="-s -w" -o dist/bubbled-ctl.exe ./cmd/bubbled-ctl
+          Push-Location ui
+          go build -tags "desktop,production" -trimpath -ldflags="-s -w -H windowsgui" -o ../dist/bubbled-ui.exe .
+          Pop-Location
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bubbledouble-windows-amd64
+          path: |
+            dist/bubbled-svc.exe
+            dist/bubbled-ctl.exe
+            dist/bubbled-ui.exe

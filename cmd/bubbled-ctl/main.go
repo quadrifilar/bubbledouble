@@ -1,0 +1,239 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/bubbledouble/bubbledouble/internal/ipc"
+	"github.com/bubbledouble/bubbledouble/internal/wfp"
+	"github.com/bubbledouble/bubbledouble/pkg/api"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	cmd := strings.ToLower(os.Args[1])
+	args := os.Args[2:]
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	client := ipc.NewClient("")
+
+	switch cmd {
+	case "status":
+		var st api.HealthStatus
+		must(client.Call(ctx, "status.get", nil, &st))
+		printJSON(st)
+
+	case "test-proxy":
+		if len(args) < 1 {
+			fatalf("usage: bubbled-ctl test-proxy 'user:pass@host:port'")
+		}
+		var res api.ProxyTestResult
+		must(client.Call(ctx, "proxy.test", api.SetProxyParams{Raw: args[0]}, &res))
+		printJSON(res)
+		if !res.OK {
+			os.Exit(1)
+		}
+
+	case "set-proxy":
+		if len(args) < 1 {
+			fatalf("usage: bubbled-ctl set-proxy 'user:pass@host:port'")
+		}
+		var res api.ProxyTestResult
+		must(client.Call(ctx, "proxy.set", api.SetProxyParams{Raw: args[0]}, &res))
+		fmt.Printf("[OK] Proxy verified & applied atomically: exit IP = %s (%dms)\n", res.ExitIP, res.LatencyMs)
+
+	case "vless-status":
+		var st api.VLESSStatus
+		must(client.Call(ctx, "vless.status", nil, &st))
+		printJSON(st)
+
+	case "import-vless":
+		if len(args) < 1 {
+			fatalf("usage: bubbled-ctl import-vless '<subscription-url-or-vless-uri>'")
+		}
+		var st api.VLESSStatus
+		must(client.Call(ctx, "vless.import", api.ImportVLESSParams{Raw: args[0]}, &st))
+		fmt.Printf("[OK] Imported %d VLESS node(s):\n", len(st.Nodes))
+		for _, n := range st.Nodes {
+			engine := "sing-box"
+			if n.NeedsXray {
+				engine = "xray.exe"
+			}
+			fmt.Printf("  - %-10s %-26s %s:%d [%s/%s -> %s]\n", n.ID, n.Name, n.Server, n.Port, n.Security, n.Transport, engine)
+		}
+
+	case "select-vless":
+		if len(args) < 1 {
+			fatalf("usage: bubbled-ctl select-vless <node-id>")
+		}
+		var st api.VLESSStatus
+		must(client.Call(ctx, "vless.select", api.SelectVLESSParams{NodeID: args[0], Enable: true}, &st))
+		fmt.Printf("[OK] VLESS enabled for Telegram: %s (%s)\n", st.ActiveNodeName, st.ActiveNodeID)
+
+	case "disable-vless":
+		var st api.VLESSStatus
+		must(client.Call(ctx, "vless.disable", nil, &st))
+		fmt.Println("[OK] VLESS disabled; routing returned to all_proxy.")
+
+	case "set-mode":
+		if len(args) < 1 {
+			fatalf("usage: bubbled-ctl set-mode <all_proxy|split_vless>")
+		}
+		var st api.VLESSStatus
+		must(client.Call(ctx, "routing.set_mode", api.SetRoutingModeParams{Mode: api.RoutingMode(args[0])}, &st))
+		fmt.Printf("[OK] Routing mode updated to %s\n", st.RoutingMode)
+
+	case "doctor":
+		var rep api.DoctorReport
+		must(client.Call(ctx, "doctor.run", nil, &rep))
+		fmt.Printf("BubbleDouble Doctor (%s) — Overall: %s\n\n", rep.Timestamp.Format(time.RFC3339), strings.ToUpper(string(rep.Overall)))
+		for _, ch := range rep.Checks {
+			fmt.Printf("  [%s] %s: %s\n", strings.ToUpper(string(ch.Status)), ch.Name, ch.Detail)
+			if ch.FixHint != "" {
+				fmt.Printf("         Hint: %s\n", ch.FixHint)
+			}
+		}
+		if rep.Overall == api.CheckFail {
+			os.Exit(1)
+		}
+
+	case "connections":
+		var conns []api.ConnectionInfo
+		must(client.Call(ctx, "connections.list", nil, &conns))
+		for _, c := range conns {
+			host := c.Host
+			if host == "" {
+				host = c.DestIP
+			}
+			fmt.Printf("%-24s %-5s %-34s -> %v (%s)\n", c.Process, c.Network, host+":"+c.DestPort, c.Chains, c.Rule)
+		}
+
+	case "logs":
+		target := "svc"
+		if len(args) > 0 {
+			target = args[0]
+		}
+		var lines []string
+		must(client.Call(ctx, "logs.tail", api.TailLogsParams{Target: target, Lines: 80}, &lines))
+		for _, l := range lines {
+			fmt.Println(l)
+		}
+
+	case "enable":
+		var st api.HealthStatus
+		must(client.Call(ctx, "service.enable", nil, &st))
+		fmt.Printf("Isolation enabled. State: %s\n", st.State)
+
+	case "disable":
+		var st api.HealthStatus
+		must(client.Call(ctx, "service.disable", nil, &st))
+		fmt.Printf("Isolation disabled and WFP filters removed. State: %s\n", st.State)
+
+	case "launch-antigravity":
+		var dec api.GatekeeperDecision
+		if err := client.Call(ctx, "gatekeeper.check", nil, &dec); err != nil {
+			fatalf("GATEKEEPER BLOCKED: BubbleDouble service unreachable (%v). Antigravity will NOT start.", err)
+		}
+		if !dec.Allowed {
+			fatalf("GATEKEEPER BLOCKED: isolation chain is %s (%s). Antigravity will NOT start.", dec.State, dec.Reason)
+		}
+		var cfg api.Config
+		_ = client.Call(ctx, "config.get", nil, &cfg)
+
+		exe := cfg.AntigravityLaunchPath
+		if len(args) > 0 {
+			exe = args[0]
+			args = args[1:]
+		}
+		if exe == "" {
+			exe = guessAntigravityExe()
+		}
+		if exe == "" {
+			fatalf("GATEKEEPER OK (%s), but Antigravity executable path is not configured. Pass path as argument or set antigravity_launch_path.", dec.Reason)
+		}
+		c := exec.Command(exe, args...)
+		if err := c.Start(); err != nil {
+			fatalf("failed to start Antigravity (%s): %v", exe, err)
+		}
+		fmt.Printf("[GATEKEEPER OK] Launched %s (pid=%d) — %s\n", exe, c.Process.Pid, dec.Reason)
+
+	case "emergency-reset":
+		// Works even when BubbleDoubleSvc is completely dead/crashed. Must run as Administrator.
+		_ = client.Call(ctx, "service.disable", nil, nil)
+		if err := wfp.NewManager().RemoveAll(); err != nil {
+			fatalf("emergency-reset failed to remove WFP sublayer (run as Administrator!): %v", err)
+		}
+		fmt.Println("[OK] Emergency reset complete: BubbleDouble WFP sublayer & boot-time filters removed.")
+		fmt.Println("Next: verify `curl https://api.ipify.org` returns your home IP.")
+
+	default:
+		usage()
+		os.Exit(2)
+	}
+}
+
+func guessAntigravityExe() string {
+	localAppData := os.Getenv("LOCALAPPDATA")
+	if localAppData == "" {
+		return ""
+	}
+	candidates := []string{
+		filepath.Join(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
+		filepath.Join(localAppData, "Antigravity", "Antigravity.exe"),
+	}
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func usage() {
+	fmt.Println(`BubbleDouble CLI & Gatekeeper
+
+Usage:
+  bubbled-ctl status
+  bubbled-ctl test-proxy 'user:pass@ip:port'
+  bubbled-ctl set-proxy  'user:pass@ip:port'
+  bubbled-ctl vless-status
+  bubbled-ctl import-vless '<papervpn-sub-url-or-vless-uri>'
+  bubbled-ctl select-vless <node-id>
+  bubbled-ctl disable-vless
+  bubbled-ctl set-mode <all_proxy|split_vless>
+  bubbled-ctl doctor
+  bubbled-ctl connections
+  bubbled-ctl logs [svc|singbox]
+  bubbled-ctl launch-antigravity [path\to\Antigravity.exe]
+  bubbled-ctl enable
+  bubbled-ctl disable
+  bubbled-ctl emergency-reset   (run as Administrator to strip all WFP filters)`)
+}
+
+func must(err error) {
+	if err != nil {
+		fatalf("%v", err)
+	}
+}
+
+func fatalf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "ERROR: "+format+"\n", args...)
+	os.Exit(1)
+}
+
+func printJSON(v any) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
