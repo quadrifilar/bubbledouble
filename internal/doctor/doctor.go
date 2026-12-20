@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/internal/bridge"
-	"github.com/bubbledouble/bubbledouble/internal/singbox"
-	"github.com/bubbledouble/bubbledouble/internal/subscription"
-	"github.com/bubbledouble/bubbledouble/internal/wfp"
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/internal/bridge"
+	"github.com/quadrifilar/bubbledouble/internal/singbox"
+	"github.com/quadrifilar/bubbledouble/internal/subscription"
+	"github.com/quadrifilar/bubbledouble/internal/wfp"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 // Inputs supplies live handles for running a comprehensive multi-layer diagnostic report.

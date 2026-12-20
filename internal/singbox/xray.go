@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/bubbledouble/bubbledouble/internal/secrets"
-	"github.com/bubbledouble/bubbledouble/internal/subscription"
+	"github.com/quadrifilar/bubbledouble/internal/secrets"
+	"github.com/quadrifilar/bubbledouble/internal/subscription"
 )
 
 // WriteXrayConfig generates a minimal xray-core config listening on 127.0.0.1:10808 (SOCKS5)

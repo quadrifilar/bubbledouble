@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/internal/ipc"
-	"github.com/bubbledouble/bubbledouble/internal/wfp"
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/internal/ipc"
+	"github.com/quadrifilar/bubbledouble/internal/wfp"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 func main() {

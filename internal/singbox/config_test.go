@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bubbledouble/bubbledouble/internal/subscription"
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/internal/subscription"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 func TestBuildConfigRuleOrderAndSafety(t *testing.T) {

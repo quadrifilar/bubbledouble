@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 const configFileName = "config.json"

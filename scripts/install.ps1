@@ -9,11 +9,11 @@
 
 .EXAMPLE
     # One-line install from GitHub:
-    irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1 | iex
+    irm https://raw.githubusercontent.com/quadrifilar/bubbledouble/main/scripts/install.ps1 | iex
 
 .EXAMPLE
     # Install with optional xray.exe fallback (for xhttp VLESS nodes):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bubbledouble/bubbledouble/main/scripts/install.ps1))) -WithXray
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/quadrifilar/bubbledouble/main/scripts/install.ps1))) -WithXray
 
 .EXAMPLE
     # Offline / local install from a prebuilt dist\ directory:
@@ -21,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = $(if ($env:BUBBLEDOUBLE_REPO) { $env:BUBBLEDOUBLE_REPO } else { "bubbledouble/bubbledouble" }),
+    [string]$Repo = $(if ($env:BUBBLEDOUBLE_REPO) { $env:BUBBLEDOUBLE_REPO } else { "quadrifilar/bubbledouble" }),
     [string]$Version = "latest",
     [string]$InstallDir = "$env:ProgramFiles\BubbleDouble",
     [string]$LocalDist = "",

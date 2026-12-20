@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/bubbledouble/bubbledouble/internal/subscription"
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/internal/subscription"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 const secretsFileName = "secrets.dpapi"

@@ -6,7 +6,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 var conflictingKeywords = []string{

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bubbledouble/bubbledouble/internal/service"
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/internal/service"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 func main() {

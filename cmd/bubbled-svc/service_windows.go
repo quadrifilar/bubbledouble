@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/internal/service"
-	"github.com/bubbledouble/bubbledouble/internal/wfp"
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/internal/service"
+	"github.com/quadrifilar/bubbledouble/internal/wfp"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 // Client calls JSON-RPC methods exposed by BubbleDoubleSvc over Named Pipe.

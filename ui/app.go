@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
-	"github.com/bubbledouble/bubbledouble/pkg/autostart"
-	"github.com/bubbledouble/bubbledouble/pkg/ipcclient"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/autostart"
+	"github.com/quadrifilar/bubbledouble/pkg/ipcclient"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 

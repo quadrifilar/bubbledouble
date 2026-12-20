@@ -1,9 +1,9 @@
-module github.com/bubbledouble/bubbledouble/ui
+module github.com/quadrifilar/bubbledouble/ui
 
 go 1.26.0
 
 require (
-	github.com/bubbledouble/bubbledouble v0.0.0
+	github.com/quadrifilar/bubbledouble v0.0.0
 	github.com/wailsapp/wails/v2 v2.17.4
 )
 
@@ -39,4 +39,4 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 )
 
-replace github.com/bubbledouble/bubbledouble => ..
+replace github.com/quadrifilar/bubbledouble => ..

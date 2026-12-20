@@ -11,7 +11,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 	"golang.org/x/sys/windows"
 )
 

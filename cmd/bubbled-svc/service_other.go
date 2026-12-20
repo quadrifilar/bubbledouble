@@ -5,7 +5,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/bubbledouble/bubbledouble/internal/service"
+	"github.com/quadrifilar/bubbledouble/internal/service"
 )
 
 func isWindowsService() bool { return false }

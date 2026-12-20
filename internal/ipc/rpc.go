@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 // Handler processes an IPC method call and returns JSON-serializable payload.

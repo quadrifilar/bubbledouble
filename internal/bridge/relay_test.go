@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 // startMockUpstreamSOCKS5 starts a local SOCKS5 server requiring user/pass auth

@@ -1,4 +1,4 @@
-module github.com/bubbledouble/bubbledouble
+module github.com/quadrifilar/bubbledouble
 
 go 1.24
 

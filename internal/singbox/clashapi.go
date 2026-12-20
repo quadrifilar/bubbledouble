@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bubbledouble/bubbledouble/pkg/api"
+	"github.com/quadrifilar/bubbledouble/pkg/api"
 )
 
 // ClashClient queries sing-box's local Clash API for live routing state (truthful routing diagnostics).
