@@ -102,13 +102,24 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 		{"protocol": "dns", "action": "hijack-dns"},
 	}
 
-	// 1. Telegram processes -> hard-pinned to vless-out (no fallback) when VLESS is active.
-	if vlessActive && len(cfg.TelegramProcesses) > 0 {
-		routeRules = append(routeRules, map[string]any{
-			"process_name": cfg.TelegramProcesses,
-			"action":       "route",
-			"outbound":     "vless-out",
-		})
+	// 1. VPN exceptions (processes & domains) -> hard-pinned to vless-out when Xray VPN & checkbox enabled.
+	if vlessActive && cfg.UseVPNExceptions {
+		cleanVPNProcs := cleanStrings(cfg.EffectiveVPNProcesses())
+		if len(cleanVPNProcs) > 0 {
+			routeRules = append(routeRules, map[string]any{
+				"process_name": cleanVPNProcs,
+				"action":       "route",
+				"outbound":     "vless-out",
+			})
+		}
+		cleanVPNDomains := cleanStrings(cfg.VPNDomains)
+		if len(cleanVPNDomains) > 0 {
+			routeRules = append(routeRules, map[string]any{
+				"domain_suffix": cleanVPNDomains,
+				"action":        "route",
+				"outbound":      "vless-out",
+			})
+		}
 	}
 
 	// 2. Antigravity processes -> hard-pinned to proxy-relay-out BEFORE any direct rules.
@@ -160,28 +171,35 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 		})
 	}
 
-	// 6. User direct exceptions (validated to never match Antigravity/Telegram).
-	cleanDirectProcs := cleanStrings(cfg.DirectProcesses)
-	if len(cleanDirectProcs) > 0 {
-		routeRules = append(routeRules, map[string]any{
-			"process_name": cleanDirectProcs,
-			"action":       "route",
-			"outbound":     "direct",
-		})
-	}
-	cleanDirectDomains := cleanStrings(cfg.DirectDomains)
-	if len(cleanDirectDomains) > 0 {
-		routeRules = append(routeRules, map[string]any{
-			"domain_suffix": cleanDirectDomains,
-			"action":        "route",
-			"outbound":      "direct",
-		})
+	// 6. User direct exceptions (only active when UseDirectExceptions checkbox is enabled).
+	if cfg.UseDirectExceptions {
+		cleanDirectProcs := cleanStrings(cfg.DirectProcesses)
+		if len(cleanDirectProcs) > 0 {
+			routeRules = append(routeRules, map[string]any{
+				"process_name": cleanDirectProcs,
+				"action":       "route",
+				"outbound":     "direct",
+			})
+		}
+		cleanDirectDomains := cleanStrings(cfg.DirectDomains)
+		if len(cleanDirectDomains) > 0 {
+			routeRules = append(routeRules, map[string]any{
+				"domain_suffix": cleanDirectDomains,
+				"action":        "route",
+				"outbound":      "direct",
+			})
+		}
 	}
 
-	// 7. Reject QUIC (UDP:443) when final goes to SOCKS5 (since Telegram already matched above).
+	// 7. Determine final outbound for all remaining system traffic.
 	finalOutbound := "proxy-relay-out"
-	if vlessActive && cfg.RoutingMode == api.RoutingModeSplitVLESS {
-		finalOutbound = "vless-out"
+	switch cfg.RoutingMode {
+	case api.RoutingModeSplitVLESS:
+		if vlessActive {
+			finalOutbound = "vless-out"
+		}
+	case api.RoutingModeDirectDefault:
+		finalOutbound = "direct"
 	}
 	if cfg.BlockQUICOnProxy && finalOutbound == "proxy-relay-out" {
 		routeRules = append(routeRules, map[string]any{

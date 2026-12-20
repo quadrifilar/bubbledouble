@@ -205,3 +205,110 @@ pre.logbox {
   line-height: 1.45;
   margin: 0;
 }
+
+/* Live Architecture Diagram */
+.diagram {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0 4px;
+}
+
+.diag-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.diag-node {
+  background: #111622;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  text-align: center;
+  min-width: 170px;
+}
+
+.diag-node.ok {
+  border-color: rgba(46, 204, 113, 0.55);
+  box-shadow: 0 0 0 1px rgba(46, 204, 113, 0.15);
+}
+
+.diag-node.err {
+  border-color: rgba(231, 76, 60, 0.6);
+  box-shadow: 0 0 0 1px rgba(231, 76, 60, 0.15);
+}
+
+.diag-node.accent {
+  border-color: rgba(76, 141, 255, 0.6);
+}
+
+.diag-node.muted {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.diag-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.diag-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.diag-arrow {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.diag-branches {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.diag-branch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.diag-branch .diag-node {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+}
+
+.toggle-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  cursor: pointer;
+}
+
+.mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.mode-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}

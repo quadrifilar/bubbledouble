@@ -18,13 +18,13 @@ const (
 	DefaultClashAPI = "127.0.0.1:9090"
 )
 
-// RoutingMode determines how non-Antigravity, non-Telegram traffic is routed.
-// Phase 1 uses "all_proxy". Phase 2 adds "split_vless".
+// RoutingMode determines how non-Antigravity, non-exception traffic is routed.
 type RoutingMode string
 
 const (
-	RoutingModeAllProxy   RoutingMode = "all_proxy"
-	RoutingModeSplitVLESS RoutingMode = "split_vless"
+	RoutingModeAllProxy      RoutingMode = "all_proxy"
+	RoutingModeSplitVLESS    RoutingMode = "split_vless"
+	RoutingModeDirectDefault RoutingMode = "direct_default"
 )
 
 // Config holds non-secret application settings stored in C:\ProgramData\BubbleDouble\config.json.
@@ -47,14 +47,18 @@ type Config struct {
 	AntigravityProcesses  []string    `json:"antigravity_processes"`
 	AntigravityPathRegex  []string    `json:"antigravity_path_regex"`
 	AntigravityLaunchPath string      `json:"antigravity_launch_path"`
+	UseDirectExceptions   bool        `json:"use_direct_exceptions"`
 	DirectProcesses       []string    `json:"direct_processes"`
 	DirectDomains         []string    `json:"direct_domains"`
 	LogLevel              string      `json:"log_level"`
 	CoreDir               string      `json:"core_dir"`
 	DataDir               string      `json:"data_dir"`
 
-	// Phase 2 (VLESS / PaperVPN + Telegram)
-	TelegramProcesses []string `json:"telegram_processes,omitempty"`
+	// Xray VPN (VLESS) exceptions
+	UseVPNExceptions  bool     `json:"use_vpn_exceptions"`
+	VPNProcesses      []string `json:"vpn_processes,omitempty"`
+	VPNDomains        []string `json:"vpn_domains,omitempty"`
+	TelegramProcesses []string `json:"telegram_processes,omitempty"` // Legacy alias for VPNProcesses
 	VLESSEnabled      bool     `json:"vless_enabled"`
 	ActiveVLESSNodeID string   `json:"active_vless_node_id,omitempty"`
 	ProxyDetourVLESS  bool     `json:"proxy_detour_vless"`
@@ -88,15 +92,27 @@ func DefaultConfig() Config {
 		AntigravityPathRegex: []string{
 			`(?i)\\antigravity\\`,
 		},
-		DirectProcesses:   []string{},
-		DirectDomains:     []string{},
-		LogLevel:          "info",
-		CoreDir:           InstallDir + `\core`,
-		DataDir:           ProgramDataDir,
-		TelegramProcesses: []string{"Telegram.exe", "AyuGram.exe", "Unigram.exe"},
-		VLESSEnabled:      false,
-		ProxyDetourVLESS:  false,
+		UseDirectExceptions: false,
+		DirectProcesses:     []string{},
+		DirectDomains:       []string{},
+		LogLevel:            "info",
+		CoreDir:             InstallDir + `\core`,
+		DataDir:             ProgramDataDir,
+		UseVPNExceptions:    false,
+		VPNProcesses:        []string{"Telegram.exe", "AyuGram.exe", "Unigram.exe"},
+		VPNDomains:          []string{},
+		TelegramProcesses:   []string{"Telegram.exe", "AyuGram.exe", "Unigram.exe"},
+		VLESSEnabled:        false,
+		ProxyDetourVLESS:    false,
 	}
+}
+
+// EffectiveVPNProcesses returns the configured VPN exception processes, falling back to legacy TelegramProcesses.
+func (c Config) EffectiveVPNProcesses() []string {
+	if len(c.VPNProcesses) > 0 {
+		return c.VPNProcesses
+	}
+	return c.TelegramProcesses
 }
 
 // ProtectedProcessKeywords prevents users from accidentally adding Antigravity or Telegram
@@ -128,6 +144,29 @@ func (c *Config) Validate() error {
 	}
 	if err := ValidateDirectExceptions(c.DirectProcesses, c.DirectDomains); err != nil {
 		return err
+	}
+	if err := ValidateVPNExceptions(c.EffectiveVPNProcesses(), c.VPNDomains); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateVPNExceptions ensures Antigravity can never be diverted from Residential SOCKS5 into Xray VPN.
+func ValidateVPNExceptions(processes, domains []string) error {
+	for _, p := range processes {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		if lp == "" {
+			continue
+		}
+		if strings.Contains(lp, "antigravity") || strings.Contains(lp, "language_server") {
+			return fmt.Errorf("VPN exception %q is forbidden: Antigravity must always use Residential SOCKS5", p)
+		}
+	}
+	for _, d := range domains {
+		ld := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(d, "*.")))
+		if ld == "antigravity.google" || ld == "generativelanguage.googleapis.com" {
+			return fmt.Errorf("VPN domain %q is forbidden: Antigravity traffic must stay on Residential SOCKS5", d)
+		}
 	}
 	return nil
 }
@@ -185,11 +224,15 @@ type HealthStatus struct {
 	WatchdogKills   int64       `json:"watchdog_kills"`
 	LastCheckAt     time.Time   `json:"last_check_at"`
 	LastError       string      `json:"last_error,omitempty"`
-	RoutingMode     RoutingMode `json:"routing_mode"`
-	VLESSEnabled    bool        `json:"vless_enabled"`
-	VLESSNodeName   string      `json:"vless_node_name,omitempty"`
-	VLESSServer     string      `json:"vless_server,omitempty"`
-	ProxyDetourVLESS bool       `json:"proxy_detour_vless"`
+	RoutingMode         RoutingMode `json:"routing_mode"`
+	VLESSEnabled        bool        `json:"vless_enabled"`
+	VLESSNodeName       string      `json:"vless_node_name,omitempty"`
+	VLESSServer         string      `json:"vless_server,omitempty"`
+	ProxyDetourVLESS    bool        `json:"proxy_detour_vless"`
+	UseVPNExceptions    bool        `json:"use_vpn_exceptions"`
+	VPNExceptionCount   int         `json:"vpn_exception_count"`
+	UseDirectExceptions bool        `json:"use_direct_exceptions"`
+	DirectExceptionCount int        `json:"direct_exception_count"`
 }
 
 // VLESSNodeInfo is a secret-free summary of a parsed VLESS node for CLI and UI.
@@ -309,11 +352,19 @@ type SetProxyParams struct {
 	Password string `json:"password,omitempty"`
 }
 
-// SetDirectParams updates direct exception lists.
+// SetDirectParams updates direct exception lists and activation toggle.
 type SetDirectParams struct {
+	Enabled         *bool    `json:"enabled,omitempty"`
 	DirectProcesses []string `json:"direct_processes"`
 	DirectDomains   []string `json:"direct_domains"`
 	AllowLAN        *bool    `json:"allow_lan,omitempty"`
+}
+
+// SetVPNExceptionsParams updates Xray VPN exception lists and activation toggle.
+type SetVPNExceptionsParams struct {
+	Enabled      bool     `json:"enabled"`
+	VPNProcesses []string `json:"vpn_processes"`
+	VPNDomains   []string `json:"vpn_domains"`
 }
 
 // TailLogsParams requests the last N lines of a log file.

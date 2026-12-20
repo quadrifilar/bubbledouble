@@ -202,7 +202,8 @@ func (c *Controller) buildWFPPolicy(cfg api.Config, creds *api.ProxyCredentials,
 		}
 	}
 
-	allowSingBoxDirect := len(cfg.DirectProcesses) > 0 || len(cfg.DirectDomains) > 0
+	hasDirectRules := cfg.UseDirectExceptions && (len(cfg.DirectProcesses) > 0 || len(cfg.DirectDomains) > 0)
+	allowSingBoxDirect := hasDirectRules || cfg.RoutingMode == api.RoutingModeDirectDefault
 	allowRDP, rdpCIDRs := c.effectiveRDPSettings(cfg)
 
 	return wfp.Policy{
@@ -305,6 +306,10 @@ func (c *Controller) registerIPC() {
 		c.mu.RLock()
 		st.VLESSEnabled = c.cfg.VLESSEnabled
 		st.ProxyDetourVLESS = c.cfg.ProxyDetourVLESS
+		st.UseVPNExceptions = c.cfg.UseVPNExceptions
+		st.VPNExceptionCount = len(c.cfg.EffectiveVPNProcesses()) + len(c.cfg.VPNDomains)
+		st.UseDirectExceptions = c.cfg.UseDirectExceptions
+		st.DirectExceptionCount = len(c.cfg.DirectProcesses) + len(c.cfg.DirectDomains)
 		if n := c.findActiveVLESSLocked(); n != nil {
 			st.VLESSNodeName = n.Name
 			st.VLESSServer = fmt.Sprintf("%s:%d", n.Server, n.Port)
@@ -558,6 +563,9 @@ func (c *Controller) registerIPC() {
 		c.mu.Lock()
 		c.cfg.ActiveVLESSNodeID = p.NodeID
 		c.cfg.VLESSEnabled = p.Enable
+		if p.Enable {
+			c.cfg.UseVPNExceptions = true
+		}
 		cfgCopy := c.cfg
 		st := c.vlessStatusLocked()
 		c.mu.Unlock()
@@ -598,13 +606,13 @@ func (c *Controller) registerIPC() {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		if p.Mode != api.RoutingModeAllProxy && p.Mode != api.RoutingModeSplitVLESS {
-			return nil, fmt.Errorf("unsupported routing mode %q (use all_proxy or split_vless)", p.Mode)
+		if p.Mode != api.RoutingModeAllProxy && p.Mode != api.RoutingModeSplitVLESS && p.Mode != api.RoutingModeDirectDefault {
+			return nil, fmt.Errorf("unsupported routing mode %q (use all_proxy, split_vless, or direct_default)", p.Mode)
 		}
 		c.mu.Lock()
 		if p.Mode == api.RoutingModeSplitVLESS && (!c.cfg.VLESSEnabled || c.findActiveVLESSLocked() == nil) {
 			c.mu.Unlock()
-			return nil, fmt.Errorf("split_vless mode requires an active VLESS node (import and enable VLESS first)")
+			return nil, fmt.Errorf("split_vless mode requires an active Xray VPN node")
 		}
 		c.cfg.RoutingMode = p.Mode
 		if p.ProxyDetourVLESS != nil {
@@ -625,6 +633,35 @@ func (c *Controller) registerIPC() {
 		return st, nil
 	})
 
+	c.ipcSrv.Handle("config.set_vpn_exceptions", func(ctx context.Context, raw []byte) (any, error) {
+		var p api.SetVPNExceptionsParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("invalid params: %w", err)
+		}
+		if err := api.ValidateVPNExceptions(p.VPNProcesses, p.VPNDomains); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.cfg.UseVPNExceptions = p.Enabled
+		c.cfg.VPNProcesses = p.VPNProcesses
+		c.cfg.VPNDomains = p.VPNDomains
+		if p.Enabled && c.findActiveVLESSLocked() != nil {
+			c.cfg.VLESSEnabled = true
+		}
+		cfgCopy := c.cfg
+		c.mu.Unlock()
+
+		if err := c.cfgStore.Save(cfgCopy); err != nil {
+			return nil, err
+		}
+		if cfgCopy.Enabled {
+			if err := c.applyIsolation(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return cfgCopy, nil
+	})
+
 	c.ipcSrv.Handle("config.set_direct", func(ctx context.Context, raw []byte) (any, error) {
 		var p api.SetDirectParams
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -634,6 +671,11 @@ func (c *Controller) registerIPC() {
 			return nil, err
 		}
 		c.mu.Lock()
+		if p.Enabled != nil {
+			c.cfg.UseDirectExceptions = *p.Enabled
+		} else {
+			c.cfg.UseDirectExceptions = len(p.DirectProcesses) > 0 || len(p.DirectDomains) > 0
+		}
 		c.cfg.DirectProcesses = p.DirectProcesses
 		c.cfg.DirectDomains = p.DirectDomains
 		if p.AllowLAN != nil {

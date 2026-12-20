@@ -82,7 +82,7 @@ func main() {
 
 	case "set-mode":
 		if len(args) < 1 {
-			fatalf("usage: bubbled-ctl set-mode <all_proxy|split_vless>")
+			fatalf("usage: bubbled-ctl set-mode <all_proxy|split_vless|direct_default>")
 		}
 		var st api.VLESSStatus
 		must(client.Call(ctx, "routing.set_mode", api.SetRoutingModeParams{Mode: api.RoutingMode(args[0])}, &st))
@@ -228,7 +228,7 @@ Usage:
   bubbled-ctl import-vless '<papervpn-sub-url-or-vless-uri>'
   bubbled-ctl select-vless <node-id>
   bubbled-ctl disable-vless
-  bubbled-ctl set-mode <all_proxy|split_vless>
+  bubbled-ctl set-mode <all_proxy|split_vless|direct_default>
   bubbled-ctl doctor
   bubbled-ctl connections
   bubbled-ctl logs [svc|singbox]

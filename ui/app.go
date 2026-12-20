@@ -134,14 +134,27 @@ func (a *App) SetRoutingMode(mode string, proxyDetourVLESS bool) (api.VLESSStatu
 	return st, err
 }
 
-func (a *App) SaveDirectExceptions(processes, domains []string, allowLAN bool) (api.Config, error) {
+func (a *App) SaveDirectExceptions(enabled bool, processes, domains []string, allowLAN bool) (api.Config, error) {
 	ctx, cancel := a.callCtx()
 	defer cancel()
 	var cfg api.Config
 	err := a.client.Call(ctx, "config.set_direct", api.SetDirectParams{
+		Enabled:         &enabled,
 		DirectProcesses: processes,
 		DirectDomains:   domains,
 		AllowLAN:        &allowLAN,
+	}, &cfg)
+	return cfg, err
+}
+
+func (a *App) SaveVPNExceptions(enabled bool, processes, domains []string) (api.Config, error) {
+	ctx, cancel := a.callCtx()
+	defer cancel()
+	var cfg api.Config
+	err := a.client.Call(ctx, "config.set_vpn_exceptions", api.SetVPNExceptionsParams{
+		Enabled:      enabled,
+		VPNProcesses: processes,
+		VPNDomains:   domains,
 	}, &cfg)
 	return cfg, err
 }

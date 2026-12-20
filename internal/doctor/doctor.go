@@ -198,7 +198,7 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 		}
 	}
 
-	// 8. Phase 2 VLESS endpoint check (when enabled).
+	// 8. Phase 2 Xray VPN (VLESS) endpoint check (when enabled).
 	if in.Config.VLESSEnabled && in.ActiveVLESS != nil {
 		targetHost := in.ActiveVLESS.EffectiveServer()
 		addr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", in.ActiveVLESS.Port))
@@ -207,10 +207,10 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 		cancel()
 		if err != nil {
 			add(api.CheckResult{
-				Name:    "VLESS / PaperVPN Endpoint",
+				Name:    "Xray VPN (VLESS) Endpoint",
 				Status:  api.CheckFail,
 				Detail:  fmt.Sprintf("Cannot reach %s (%s): %v", in.ActiveVLESS.Name, addr, err),
-				FixHint: "Refresh PaperVPN subscription or select another VLESS node",
+				FixHint: "Refresh Xray VPN subscription or select another node",
 			})
 		} else {
 			_ = conn.Close()
@@ -219,7 +219,7 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 				engine = fmt.Sprintf("xray.exe (running=%v)", in.Xray != nil && in.Xray.Running())
 			}
 			add(api.CheckResult{
-				Name:   "VLESS / PaperVPN Endpoint",
+				Name:   "Xray VPN (VLESS) Endpoint",
 				Status: api.CheckPass,
 				Detail: fmt.Sprintf("Reachable: %s (%s, %s, engine=%s)", in.ActiveVLESS.Name, addr, in.ActiveVLESS.Transport, engine),
 			})

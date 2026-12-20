@@ -1,5 +1,7 @@
 import './style.css';
 
+type RoutingMode = 'all_proxy' | 'split_vless' | 'direct_default';
+
 interface HealthStatus {
   state: 'healthy' | 'degraded' | 'unhealthy' | 'stopped';
   proxy_configured: boolean;
@@ -12,21 +14,33 @@ interface HealthStatus {
   wfp_active: boolean;
   wfp_filter_count: number;
   watchdog_kills: number;
-  routing_mode: string;
+  routing_mode: RoutingMode;
   vless_enabled: boolean;
   vless_node_name?: string;
   vless_server?: string;
   proxy_detour_vless: boolean;
+  use_vpn_exceptions: boolean;
+  vpn_exception_count: number;
+  use_direct_exceptions: boolean;
+  direct_exception_count: number;
   last_error?: string;
 }
 
 interface Config {
   enabled: boolean;
+  routing_mode: RoutingMode;
   proxy_host: string;
   proxy_port: number;
   allow_lan: boolean;
+  use_direct_exceptions: boolean;
   direct_processes: string[];
   direct_domains: string[];
+  use_vpn_exceptions: boolean;
+  vpn_processes?: string[];
+  vpn_domains?: string[];
+  telegram_processes?: string[];
+  vless_enabled: boolean;
+  proxy_detour_vless: boolean;
 }
 
 interface ProxyTestResult {
@@ -53,7 +67,7 @@ interface VLESSStatus {
   has_subscription: boolean;
   active_node_id?: string;
   active_node_name?: string;
-  routing_mode: 'all_proxy' | 'split_vless';
+  routing_mode: RoutingMode;
   proxy_detour_vless: boolean;
   nodes: VLESSNodeInfo[];
 }
@@ -90,7 +104,8 @@ interface GoBackend {
   SelectVLESS(nodeID: string, enable: boolean): Promise<VLESSStatus>;
   DisableVLESS(): Promise<VLESSStatus>;
   SetRoutingMode(mode: string, proxyDetourVLESS: boolean): Promise<VLESSStatus>;
-  SaveDirectExceptions(processes: string[], domains: string[], allowLAN: boolean): Promise<Config>;
+  SaveDirectExceptions(enabled: boolean, processes: string[], domains: string[], allowLAN: boolean): Promise<Config>;
+  SaveVPNExceptions(enabled: boolean, processes: string[], domains: string[]): Promise<Config>;
   EnableIsolation(): Promise<HealthStatus>;
   DisableIsolation(): Promise<HealthStatus>;
   RunDoctor(): Promise<DoctorReport>;
@@ -113,7 +128,7 @@ const backend = (): GoBackend => {
   return api;
 };
 
-type Tab = 'dashboard' | 'proxy' | 'vless' | 'direct' | 'doctor' | 'monitor';
+type Tab = 'dashboard' | 'proxy' | 'vpn' | 'direct' | 'doctor' | 'monitor';
 let activeTab: Tab = 'dashboard';
 let status: HealthStatus | null = null;
 let config: Config | null = null;
@@ -147,6 +162,10 @@ async function refreshStatus() {
       routing_mode: 'all_proxy',
       vless_enabled: false,
       proxy_detour_vless: false,
+      use_vpn_exceptions: false,
+      vpn_exception_count: 0,
+      use_direct_exceptions: false,
+      direct_exception_count: 0,
       last_error: String(e),
     };
   }
@@ -174,21 +193,119 @@ function setFlash(kind: 'ok' | 'err', text: string) {
   render();
 }
 
+function renderSystemDiagram(s: HealthStatus | null): string {
+  const tunClass = s?.singbox_running && s?.tun_present ? 'ok' : 'err';
+  const wfpClass = s?.wfp_active ? 'ok' : 'err';
+  const socksClass = s?.proxy_alive ? 'ok' : 'err';
+
+  const vpnActive = Boolean(s?.use_vpn_exceptions && s?.vless_enabled);
+  const vpnClass = vpnActive ? 'accent' : 'muted';
+  const vpnSub = vpnActive
+    ? `${escapeHtml(s?.vless_node_name || 'Xray VPN')} (${s?.vpn_exception_count ?? 0})`
+    : s?.use_vpn_exceptions
+      ? 'Узел Xray VPN не выбран'
+      : 'Выключено (идёт в общий маршрут)';
+
+  const directActive = Boolean(s?.use_direct_exceptions);
+  const directClass = directActive ? 'ok' : 'muted';
+  const directSub = directActive
+    ? `Домашний IP (${s?.direct_exception_count ?? 0} правил)`
+    : 'Выключено';
+
+  const mode = s?.routing_mode || 'all_proxy';
+  let finalTarget = 'Резидентские SOCKS5 прокси';
+  let finalClass = socksClass;
+  if (mode === 'split_vless') {
+    finalTarget = s?.vless_enabled ? `Xray VPN (${s?.vless_node_name || 'активен'})` : 'Xray VPN (не настроен)';
+    finalClass = s?.vless_enabled ? 'accent' : 'err';
+  } else if (mode === 'direct_default') {
+    finalTarget = 'Напрямую (домашний IP)';
+    finalClass = 'ok';
+  }
+
+  return `
+    <div class="diagram">
+      <div class="diag-top">
+        <div class="diag-node">
+          <div class="diag-title">Приложения Windows</div>
+          <div class="diag-sub">Весь трафик перехватывается на уровне TUN</div>
+        </div>
+      </div>
+      <div class="diag-arrow">▼</div>
+      <div class="diag-top">
+        <div class="diag-node ${tunClass}">
+          <div class="diag-title">BubbleDouble TUN (sing-box)</div>
+          <div class="diag-sub">${s?.singbox_running && s?.tun_present ? 'Wintun активен · DoH DNS' : 'TUN остановлен'}</div>
+        </div>
+        <div class="diag-node ${wfpClass}">
+          <div class="diag-title">WFP Kill-Switch</div>
+          <div class="diag-sub">${s?.wfp_active ? `Активен (${s.wfp_filter_count} фильтров)` : 'Отключён'} · Watchdog: ${s?.watchdog_kills ?? 0}</div>
+        </div>
+      </div>
+      <div class="diag-arrow">▼</div>
+      <div class="diag-branches">
+        <div class="diag-branch">
+          <div class="diag-node ${socksClass}">
+            <div class="diag-title">Antigravity</div>
+            <div class="diag-sub">Всегда жёстко + Watchdog</div>
+          </div>
+          <div class="diag-arrow">▼</div>
+          <div class="diag-node ${socksClass}">
+            <div class="diag-title">Резидентские SOCKS5 прокси</div>
+            <div class="diag-sub">${s?.proxy_configured ? `${escapeHtml(s.proxy_host)}:${s.proxy_port}` : 'Не задан'}</div>
+          </div>
+        </div>
+
+        <div class="diag-branch">
+          <div class="diag-node ${vpnClass}">
+            <div class="diag-title">Исключения через VPN</div>
+            <div class="diag-sub">${s?.use_vpn_exceptions ? 'Галочка включена' : 'Галочка снята'}</div>
+          </div>
+          <div class="diag-arrow">▼</div>
+          <div class="diag-node ${vpnClass}">
+            <div class="diag-title">Xray VPN</div>
+            <div class="diag-sub">${vpnSub}</div>
+          </div>
+        </div>
+
+        <div class="diag-branch">
+          <div class="diag-node ${directClass}">
+            <div class="diag-title">Исключения напрямую</div>
+            <div class="diag-sub">${s?.use_direct_exceptions ? 'Галочка включена' : 'Галочка снята'}</div>
+          </div>
+          <div class="diag-arrow">▼</div>
+          <div class="diag-node ${directClass}">
+            <div class="diag-title">Напрямую</div>
+            <div class="diag-sub">${directSub}</div>
+          </div>
+        </div>
+
+        <div class="diag-branch">
+          <div class="diag-node ${finalClass}">
+            <div class="diag-title">Остальной трафик</div>
+            <div class="diag-sub">Общий маршрут (final)</div>
+          </div>
+          <div class="diag-arrow">▼</div>
+          <div class="diag-node ${finalClass}">
+            <div class="diag-title">${escapeHtml(finalTarget)}</div>
+            <div class="diag-sub">${s?.proxy_detour_vless ? 'SOCKS5 через detour Xray VPN' : 'Прямой выход до шлюза'}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderDashboard(): string {
   const s = status;
   const state = s?.state ?? 'stopped';
+  const mode = s?.routing_mode ?? 'all_proxy';
   const labelMap: Record<string, string> = {
     healthy: 'ЦЕПОЧКА ЗДОРОВА (FAIL-CLOSED)',
     unhealthy: 'НЕЗДОРОВА — ТРАФИК ЗАБЛОКИРОВАН',
     stopped: 'ИЗОЛЯЦИЯ ОТКЛЮЧЕНА / СЛУЖБА НЕДОСТУПНА',
     degraded: 'ДЕГРАДАЦИЯ',
   };
-  const modeLabel =
-    s?.routing_mode === 'split_vless'
-      ? 'Split: Antigravity → SOCKS5, остальное и Telegram → VLESS'
-      : s?.vless_enabled
-        ? 'All Proxy + Telegram → VLESS'
-        : 'Весь трафик → SOCKS5';
 
   return `
     <div class="card">
@@ -200,33 +317,55 @@ function renderDashboard(): string {
         <div class="row">
           <button class="primary" id="btn-launch-ag">Запустить Antigravity</button>
           <button class="secondary" id="btn-enable">Включить</button>
-          <button class="danger" id="btn-disable">Отключить (откат WFP)</button>
+          <button class="danger" id="btn-disable">Отключить</button>
         </div>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>Схема работы системы</h2>
+      ${renderSystemDiagram(s)}
+    </div>
+
+    <div class="card">
+      <h2>Маршрут для остального трафика</h2>
+      <p style="color:var(--muted);margin-top:0">
+        Antigravity всегда работает только через Резидентские SOCKS5 прокси. Ниже выбирается маршрут для остального трафика системы (и для процессов с отключёнными галочками исключений).
+      </p>
+      <div class="mode-list">
+        <label class="mode-option">
+          <input type="radio" name="dash-rmode" value="all_proxy" ${mode === 'all_proxy' ? 'checked' : ''} />
+          <span><strong>Резидентские SOCKS5 прокси</strong> — весь трафик системы через SOCKS5</span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="dash-rmode" value="direct_default" ${mode === 'direct_default' ? 'checked' : ''} />
+          <span><strong>Напрямую</strong> — если галочки исключений не стоят, остальной трафик идёт напрямую</span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="dash-rmode" value="split_vless" ${mode === 'split_vless' ? 'checked' : ''} />
+          <span><strong>Xray VPN</strong> — весь остальной трафик через Xray VPN</span>
+        </label>
+      </div>
+      <div class="row">
+        <button class="primary" id="btn-save-dash-mode">Применить</button>
+      </div>
+      ${flashMsg ? `<div class="msg ${flashMsg.kind}">${escapeHtml(flashMsg.text)}</div>` : ''}
     </div>
 
     <div class="card">
       <h2>Состояние слоёв</h2>
       <div class="grid-2">
         <div class="metric">
-          <div class="label">Купленный SOCKS5</div>
+          <div class="label">Резидентские SOCKS5 прокси</div>
           <div class="value">${s?.proxy_configured ? `${escapeHtml(s.proxy_host)}:${s.proxy_port} (${s.proxy_alive ? `OK, ${s.proxy_latency_ms}ms` : 'НЕДОСТУПЕН'})` : 'Не задан'}</div>
         </div>
         <div class="metric">
-          <div class="label">VLESS / PaperVPN (Telegram)</div>
-          <div class="value">${s?.vless_enabled ? `${escapeHtml(s.vless_node_name || 'Активен')} (${escapeHtml(s.vless_server || '')})` : 'Отключён (Этап 1)'}</div>
+          <div class="label">Xray VPN</div>
+          <div class="value">${s?.vless_enabled ? `${escapeHtml(s.vless_node_name || 'Активен')} (${escapeHtml(s.vless_server || '')})` : 'Отключён'}</div>
         </div>
         <div class="metric">
-          <div class="label">WFP Kill-Switch (Boot-time + Persistent)</div>
+          <div class="label">WFP Kill-Switch</div>
           <div class="value">${s?.wfp_active ? `Активен (${s.wfp_filter_count} фильтров)` : 'Неактивен'}</div>
-        </div>
-        <div class="metric">
-          <div class="label">sing-box + Wintun TUN</div>
-          <div class="value">sing-box: ${s?.singbox_running ? 'работает' : 'остановлен'} | TUN: ${s?.tun_present ? 'активен' : 'нет'}</div>
-        </div>
-        <div class="metric">
-          <div class="label">Режим маршрутизации</div>
-          <div class="value">${escapeHtml(modeLabel)}</div>
         </div>
         <div class="metric">
           <div class="label">Watchdog (защита Antigravity)</div>
@@ -240,23 +379,26 @@ function renderDashboard(): string {
 function renderProxy(): string {
   return `
     <div class="card">
-      <h2>Купленный SOCKS5-прокси</h2>
+      <h2>Резидентские SOCKS5 прокси</h2>
       <p style="color:var(--muted);margin-top:0">
-        Введите строку вида <code>логин:пароль@адрес:порт</code>. Пароль шифруется через Windows DPAPI и не попадает в логи.
-        Перед применением выполняется полное SOCKS5-рукопожатие и проверка выходного IP.
+        Введите строку формата <code>логин:пароль@адрес:порт</code>.
       </p>
       <input type="password" id="proxy-input" placeholder="user:pass@1.2.3.4:1080" autocomplete="off" />
       <div class="row" style="margin-top:12px">
-        <button class="secondary" id="btn-test-proxy">Проверить (без применения)</button>
-        <button class="primary" id="btn-set-proxy">Проверить и применить атомарно</button>
+        <button class="secondary" id="btn-test-proxy">Проверить</button>
+        <button class="primary" id="btn-set-proxy">Применить</button>
       </div>
       ${flashMsg ? `<div class="msg ${flashMsg.kind}">${escapeHtml(flashMsg.text)}</div>` : ''}
     </div>
   `;
 }
 
-function renderVLESS(): string {
+function renderVPN(): string {
   const vs = vlessStatus;
+  const vpnProcs = (config?.vpn_processes?.length ? config.vpn_processes : config?.telegram_processes || ['Telegram.exe', 'AyuGram.exe', 'Unigram.exe']).join('\n');
+  const vpnDoms = (config?.vpn_domains || []).join('\n');
+  const useVPN = config?.use_vpn_exceptions ?? false;
+
   const rows = (vs?.nodes || [])
     .map(
       (n) => `
@@ -272,39 +414,51 @@ function renderVLESS(): string {
 
   return `
     <div class="card">
-      <h2>Подписка PaperVPN / VLESS (для Telegram и Split-режима)</h2>
+      <h2>Исключения через VPN (Xray VPN)</h2>
+      <label class="toggle-box">
+        <input type="checkbox" id="chk-use-vpn" ${useVPN ? 'checked' : ''} />
+        Использовать исключения
+      </label>
       <p style="color:var(--muted);margin-top:0">
-        Вставьте URL подписки (например <code>https://...#PaperVPN</code>) или ссылку <code>vless://...</code>.
-        Токены и UUID шифруются через DPAPI и никогда не выводятся в логи.
+        По одному значению на строку. Если галочка снята, эти процессы и домены идут по основному маршруту. Antigravity всегда остаётся на Резидентских SOCKS5 прокси.
       </p>
-      <input type="password" id="vless-input" placeholder="https://...#PaperVPN или vless://..." autocomplete="off" />
+      <div class="grid-2">
+        <div>
+          <label class="label">Процессы (например <code>Telegram.exe</code>)</label>
+          <textarea id="vpn-procs">${escapeHtml(vpnProcs)}</textarea>
+        </div>
+        <div>
+          <label class="label">Домены (например <code>telegram.org</code>)</label>
+          <textarea id="vpn-doms">${escapeHtml(vpnDoms)}</textarea>
+        </div>
+      </div>
       <div class="row" style="margin-top:12px">
-        <button class="primary" id="btn-import-vless">Импортировать подписку / узел</button>
-        ${vs?.enabled ? `<button class="danger" id="btn-disable-vless">Отключить VLESS</button>` : ''}
+        <button class="primary" id="btn-save-vpn-exc">Применить</button>
       </div>
       ${flashMsg ? `<div class="msg ${flashMsg.kind}">${escapeHtml(flashMsg.text)}</div>` : ''}
     </div>
 
     <div class="card">
-      <h2>Узлы VLESS (${vs?.nodes?.length ?? 0})</h2>
+      <h2>Подключение Xray VPN</h2>
+      <p style="color:var(--muted);margin-top:0">
+        Вставьте URL подписки Xray VPN или ссылку <code>vless://...</code>.
+      </p>
+      <input type="password" id="vless-input" placeholder="https://... или vless://..." autocomplete="off" />
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="btn-import-vless">Импортировать</button>
+        ${vs?.enabled ? `<button class="danger" id="btn-disable-vless">Отключить Xray VPN</button>` : ''}
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label><input type="checkbox" id="chk-detour" ${vs?.proxy_detour_vless ? 'checked' : ''} /> Подключаться к Резидентским SOCKS5 прокси поверх Xray VPN (<code>detour</code>)</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Узлы Xray VPN (${vs?.nodes?.length ?? 0})</h2>
       <table>
         <thead><tr><th>Имя</th><th>Сервер</th><th>Защита / транспорт</th><th>Движок</th><th></th></tr></thead>
         <tbody>${rows || '<tr><td colspan="5" style="color:var(--muted)">Узлы ещё не импортированы</td></tr>'}</tbody>
       </table>
-    </div>
-
-    <div class="card">
-      <h2>Режим маршрутизации</h2>
-      <div class="row" style="margin-bottom:10px">
-        <label><input type="radio" name="rmode" value="all_proxy" ${(vs?.routing_mode ?? 'all_proxy') === 'all_proxy' ? 'checked' : ''} /> <strong>All Proxy</strong> — всё через купленный SOCKS5 (Telegram → VLESS)</label>
-      </div>
-      <div class="row" style="margin-bottom:10px">
-        <label><input type="radio" name="rmode" value="split_vless" ${vs?.routing_mode === 'split_vless' ? 'checked' : ''} /> <strong>Split VLESS</strong> — Antigravity → SOCKS5, остальной трафик + Telegram → VLESS</label>
-      </div>
-      <div class="row" style="margin-bottom:12px">
-        <label><input type="checkbox" id="chk-detour" ${vs?.proxy_detour_vless ? 'checked' : ''} /> Подключаться к купленному SOCKS5 поверх VLESS (<code>detour</code>, если провайдер блокирует IP прокси)</label>
-      </div>
-      <button class="primary" id="btn-save-mode">Применить режим маршрутизации</button>
     </div>
   `;
 }
@@ -312,12 +466,17 @@ function renderVLESS(): string {
 function renderDirect(): string {
   const procs = (config?.direct_processes || []).join('\n');
   const doms = (config?.direct_domains || []).join('\n');
+  const useDirect = config?.use_direct_exceptions ?? false;
   const allowLAN = config?.allow_lan ?? true;
   return `
     <div class="card">
-      <h2>Точечные direct-исключения (домашний IP)</h2>
+      <h2>Исключения напрямую</h2>
+      <label class="toggle-box">
+        <input type="checkbox" id="chk-use-direct" ${useDirect ? 'checked' : ''} />
+        Использовать исключения
+      </label>
       <p style="color:var(--muted);margin-top:0">
-        По одному значению на строку. Antigravity, Telegram и широкие домены Google/Anthropic защищены валидатором и не могут быть добавлены.
+        По одному значению на строку. Если галочка снята, эти процессы и домены идут по основному маршруту. Antigravity и Telegram защищены валидатором.
       </p>
       <div class="grid-2">
         <div>
@@ -333,7 +492,7 @@ function renderDirect(): string {
         <label><input type="checkbox" id="chk-lan" ${allowLAN ? 'checked' : ''} /> Разрешить локальную сеть (LAN / роутер / принтер)</label>
       </div>
       <div class="row" style="margin-top:12px">
-        <button class="primary" id="btn-save-direct">Сохранить и применить</button>
+        <button class="primary" id="btn-save-direct">Применить</button>
       </div>
       ${flashMsg ? `<div class="msg ${flashMsg.kind}">${escapeHtml(flashMsg.text)}</div>` : ''}
     </div>
@@ -355,13 +514,13 @@ function renderDoctor(): string {
   return `
     <div class="card">
       <div class="status-banner">
-        <h2 style="margin:0">Диагностика слоёв (Doctor)</h2>
-        <button class="primary" id="btn-run-doctor">Запустить проверку</button>
+        <h2 style="margin:0">Диагностика слоёв</h2>
+        <button class="primary" id="btn-run-doctor">Проверить</button>
       </div>
       ${
         doctorReport
           ? `<table style="margin-top:14px"><thead><tr><th>Статус</th><th>Слой</th><th>Результат</th></tr></thead><tbody>${rows}</tbody></table>`
-          : `<p style="color:var(--muted)">Нажмите «Запустить проверку» для аудита SOCKS5, ретранслятора, TUN, WFP, VLESS, DNS на подмену и активных маршрутов Clash API.</p>`
+          : `<p style="color:var(--muted)">Нажмите «Проверить» для аудита Резидентских SOCKS5 прокси, TUN, WFP, Xray VPN, DNS и активных маршрутов.</p>`
       }
     </div>
   `;
@@ -384,7 +543,7 @@ function renderMonitor(): string {
   return `
     <div class="card">
       <div class="status-banner">
-        <h2 style="margin:0">Активные соединения (Clash API)</h2>
+        <h2 style="margin:0">Активные соединения</h2>
         <button class="secondary" id="btn-refresh-mon">Обновить</button>
       </div>
       <table style="margin-top:10px">
@@ -413,7 +572,7 @@ function render() {
   let content = '';
   if (activeTab === 'dashboard') content = renderDashboard();
   else if (activeTab === 'proxy') content = renderProxy();
-  else if (activeTab === 'vless') content = renderVLESS();
+  else if (activeTab === 'vpn') content = renderVPN();
   else if (activeTab === 'direct') content = renderDirect();
   else if (activeTab === 'doctor') content = renderDoctor();
   else content = renderMonitor();
@@ -423,9 +582,9 @@ function render() {
       <aside class="sidebar">
         <div class="brand">BubbleDouble<span>Windows Fail-Closed TUN</span></div>
         <button class="nav-btn ${activeTab === 'dashboard' ? 'active' : ''}" data-tab="dashboard">Статус и запуск</button>
-        <button class="nav-btn ${activeTab === 'proxy' ? 'active' : ''}" data-tab="proxy">SOCKS5-прокси</button>
-        <button class="nav-btn ${activeTab === 'vless' ? 'active' : ''}" data-tab="vless">VPN / Telegram</button>
-        <button class="nav-btn ${activeTab === 'direct' ? 'active' : ''}" data-tab="direct">Исключения (Direct)</button>
+        <button class="nav-btn ${activeTab === 'proxy' ? 'active' : ''}" data-tab="proxy">Резидентские SOCKS5</button>
+        <button class="nav-btn ${activeTab === 'vpn' ? 'active' : ''}" data-tab="vpn">Исключения через VPN</button>
+        <button class="nav-btn ${activeTab === 'direct' ? 'active' : ''}" data-tab="direct">Исключения напрямую</button>
         <button class="nav-btn ${activeTab === 'doctor' ? 'active' : ''}" data-tab="doctor">Диагностика</button>
         <button class="nav-btn ${activeTab === 'monitor' ? 'active' : ''}" data-tab="monitor">Соединения и логи</button>
       </aside>
@@ -438,7 +597,9 @@ function render() {
       activeTab = btn.dataset.tab as Tab;
       flashMsg = null;
       if (activeTab === 'direct') await loadConfig();
-      if (activeTab === 'vless') await loadVLESS();
+      if (activeTab === 'vpn') {
+        await Promise.all([loadConfig(), loadVLESS()]);
+      }
       if (activeTab === 'monitor') await refreshMonitor();
       render();
     };
@@ -487,11 +648,27 @@ function bindEvents() {
     };
   }
 
+  const btnDashMode = byId('btn-save-dash-mode');
+  if (btnDashMode) {
+    btnDashMode.onclick = async () => {
+      const checked = document.querySelector<HTMLInputElement>('input[name="dash-rmode"]:checked');
+      const mode = checked?.value || 'all_proxy';
+      const detour = status?.proxy_detour_vless ?? false;
+      try {
+        vlessStatus = await backend().SetRoutingMode(mode, detour);
+        await refreshStatus();
+        setFlash('ok', 'Режим маршрутизации применён.');
+      } catch (e) {
+        setFlash('err', String(e));
+      }
+    };
+  }
+
   const btnTestProxy = byId('btn-test-proxy');
   if (btnTestProxy) {
     btnTestProxy.onclick = async () => {
       const val = (byId('proxy-input') as HTMLInputElement).value.trim();
-      setFlash('ok', 'Проверка SOCKS5-рукопожатия и выходного IP...');
+      setFlash('ok', 'Проверка прокси...');
       try {
         const res = await backend().TestProxy(val);
         if (res.ok) setFlash('ok', `Прокси исправен! Выходной IP: ${res.exit_ip} (${res.latency_ms}ms)`);
@@ -506,7 +683,7 @@ function bindEvents() {
   if (btnSetProxy) {
     btnSetProxy.onclick = async () => {
       const val = (byId('proxy-input') as HTMLInputElement).value.trim();
-      setFlash('ok', 'Проверка и атомарное обновление WFP + прокси...');
+      setFlash('ok', 'Применение настроек...');
       try {
         const res = await backend().SetProxy(val);
         setFlash('ok', `Применено! Выходной IP: ${res.exit_ip} (${res.latency_ms}ms)`);
@@ -517,14 +694,30 @@ function bindEvents() {
     };
   }
 
+  const btnSaveVPNExc = byId('btn-save-vpn-exc');
+  if (btnSaveVPNExc) {
+    btnSaveVPNExc.onclick = async () => {
+      const enabled = (byId('chk-use-vpn') as HTMLInputElement).checked;
+      const procs = (byId('vpn-procs') as HTMLTextAreaElement).value.split('\n').map((s) => s.trim()).filter(Boolean);
+      const doms = (byId('vpn-doms') as HTMLTextAreaElement).value.split('\n').map((s) => s.trim()).filter(Boolean);
+      try {
+        config = await backend().SaveVPNExceptions(enabled, procs, doms);
+        await refreshStatus();
+        setFlash('ok', enabled ? 'Исключения через Xray VPN применены.' : 'Исключения через Xray VPN отключены.');
+      } catch (e) {
+        setFlash('err', String(e));
+      }
+    };
+  }
+
   const btnImportVless = byId('btn-import-vless');
   if (btnImportVless) {
     btnImportVless.onclick = async () => {
       const val = (byId('vless-input') as HTMLInputElement).value.trim();
-      setFlash('ok', 'Загрузка и разбор подписки VLESS...');
+      setFlash('ok', 'Загрузка узлов Xray VPN...');
       try {
         vlessStatus = await backend().ImportVLESS(val);
-        setFlash('ok', `Импортировано узлов: ${vlessStatus.nodes.length}. Выберите узел ниже для активации.`);
+        setFlash('ok', `Импортировано узлов: ${vlessStatus.nodes.length}. Выберите узел ниже.`);
       } catch (e) {
         setFlash('err', String(e));
       }
@@ -534,11 +727,12 @@ function bindEvents() {
   document.querySelectorAll<HTMLButtonElement>('.btn-select-vless').forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.dataset.id || '';
-      setFlash('ok', 'Активация VLESS и обновление WFP + sing-box...');
+      setFlash('ok', 'Активация узла Xray VPN...');
       try {
         vlessStatus = await backend().SelectVLESS(id, true);
-        setFlash('ok', `Активен узел: ${vlessStatus.active_node_name}. Telegram направлен в VLESS.`);
+        await loadConfig();
         await refreshStatus();
+        setFlash('ok', `Активен узел Xray VPN: ${vlessStatus.active_node_name}.`);
       } catch (e) {
         setFlash('err', String(e));
       }
@@ -550,25 +744,25 @@ function bindEvents() {
     btnDisableVless.onclick = async () => {
       try {
         vlessStatus = await backend().DisableVLESS();
-        setFlash('ok', 'VLESS отключён; возврат к режиму All Proxy.');
+        await loadConfig();
         await refreshStatus();
+        setFlash('ok', 'Xray VPN отключён.');
       } catch (e) {
         setFlash('err', String(e));
       }
     };
   }
 
-  const btnSaveMode = byId('btn-save-mode');
-  if (btnSaveMode) {
-    btnSaveMode.onclick = async () => {
-      const checked = document.querySelector<HTMLInputElement>('input[name="rmode"]:checked');
-      const mode = checked?.value || 'all_proxy';
-      const detour = (byId('chk-detour') as HTMLInputElement)?.checked ?? false;
+  const chkDetour = byId('chk-detour') as HTMLInputElement | null;
+  if (chkDetour) {
+    chkDetour.onchange = async () => {
       try {
-        vlessStatus = await backend().SetRoutingMode(mode, detour);
-        setFlash('ok', `Режим маршрутизации обновлён: ${vlessStatus.routing_mode}`);
+        const mode = vlessStatus?.routing_mode || status?.routing_mode || 'all_proxy';
+        vlessStatus = await backend().SetRoutingMode(mode, chkDetour.checked);
         await refreshStatus();
+        setFlash('ok', chkDetour.checked ? 'Включён detour SOCKS5 через Xray VPN.' : 'Detour отключён.');
       } catch (e) {
+        chkDetour.checked = !chkDetour.checked;
         setFlash('err', String(e));
       }
     };
@@ -577,12 +771,14 @@ function bindEvents() {
   const btnSaveDirect = byId('btn-save-direct');
   if (btnSaveDirect) {
     btnSaveDirect.onclick = async () => {
+      const enabled = (byId('chk-use-direct') as HTMLInputElement).checked;
       const procs = (byId('direct-procs') as HTMLTextAreaElement).value.split('\n').map((s) => s.trim()).filter(Boolean);
       const doms = (byId('direct-doms') as HTMLTextAreaElement).value.split('\n').map((s) => s.trim()).filter(Boolean);
       const lan = (byId('chk-lan') as HTMLInputElement).checked;
       try {
-        config = await backend().SaveDirectExceptions(procs, doms, lan);
-        setFlash('ok', 'Исключения сохранены и применены.');
+        config = await backend().SaveDirectExceptions(enabled, procs, doms, lan);
+        await refreshStatus();
+        setFlash('ok', enabled ? 'Исключения напрямую применены.' : 'Исключения напрямую отключены.');
       } catch (e) {
         setFlash('err', String(e));
       }

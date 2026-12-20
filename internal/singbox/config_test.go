@@ -16,6 +16,7 @@ func TestBuildConfigRuleOrderAndSafety(t *testing.T) {
 	cfg := api.DefaultConfig()
 	cfg.ProxyHost = "203.0.113.42"
 	cfg.ProxyPort = 1080
+	cfg.UseDirectExceptions = true
 	cfg.DirectProcesses = []string{"steam.exe"}
 	cfg.DirectDomains = []string{"gosuslugi.ru"}
 
@@ -91,6 +92,7 @@ func TestBuildConfigVLESSAndTelegramSplitMode(t *testing.T) {
 	cfg.ProxyHost = "203.0.113.42"
 	cfg.ProxyPort = 1080
 	cfg.VLESSEnabled = true
+	cfg.UseVPNExceptions = true
 	cfg.RoutingMode = api.RoutingModeSplitVLESS
 	cfg.ProxyDetourVLESS = true
 
@@ -148,6 +150,39 @@ func TestBuildConfigVLESSAndTelegramSplitMode(t *testing.T) {
 	}
 	if tgIdx >= agIdx {
 		t.Fatalf("expected Telegram rule (%d) before Antigravity rule (%d)", tgIdx, agIdx)
+	}
+}
+
+func TestBuildConfigDirectDefaultAndDisabledExceptions(t *testing.T) {
+	cfg := api.DefaultConfig()
+	cfg.ProxyHost = "203.0.113.42"
+	cfg.ProxyPort = 1080
+	cfg.RoutingMode = api.RoutingModeDirectDefault
+	cfg.UseDirectExceptions = false
+	cfg.DirectDomains = []string{"gosuslugi.ru"}
+	cfg.UseVPNExceptions = false
+	cfg.VLESSEnabled = true
+
+	raw, err := BuildConfig(cfg, "secret", &subscription.VLESSNode{
+		ID: "v1", Server: "198.51.100.55", ResolvedIP: "198.51.100.55", Port: 443,
+		UUID: "11111111-2222-3333-4444-555555555555", Security: "tls", Transport: "tcp",
+	})
+	if err != nil {
+		t.Fatalf("BuildConfig failed: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	route := doc["route"].(map[string]any)
+	if route["final"] != "direct" {
+		t.Fatalf("expected final=direct in direct_default mode, got %v", route["final"])
+	}
+	if strings.Contains(string(raw), "gosuslugi.ru") {
+		t.Fatal("disabled direct exceptions should not be emitted into sing-box.json")
+	}
+	if strings.Contains(string(raw), "Telegram.exe") {
+		t.Fatal("disabled VPN exceptions should not be emitted into sing-box.json")
 	}
 }
 
