@@ -306,6 +306,8 @@ func (c *Controller) registerIPC() {
 		st := c.watchdog.Status()
 		c.mu.RLock()
 		st.Enabled = c.cfg.Enabled
+		st.WatchdogKillEnabled = c.cfg.WatchdogKillEnabled
+		st.ProtectedAppNames = c.cfg.ActiveProtectedNames()
 		st.VLESSEnabled = c.cfg.VLESSEnabled
 		st.ProxyDetourVLESS = c.cfg.ProxyDetourVLESS
 		st.UseVPNExceptions = c.cfg.UseVPNExceptions
@@ -635,15 +637,49 @@ func (c *Controller) registerIPC() {
 		return st, nil
 	})
 
+	c.ipcSrv.Handle("config.set_protected_apps", func(ctx context.Context, raw []byte) (any, error) {
+		var p api.SetProtectedAppsParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("invalid params: %w", err)
+		}
+		c.mu.Lock()
+		candidate := c.cfg
+		candidate.ProtectedApps = p.Apps
+		if p.WatchdogKillEnabled != nil {
+			candidate.WatchdogKillEnabled = *p.WatchdogKillEnabled
+		}
+		if p.WatchdogFailThreshold != nil {
+			candidate.WatchdogFailThreshold = *p.WatchdogFailThreshold
+		}
+		if err := candidate.Validate(); err != nil {
+			c.mu.Unlock()
+			return nil, err
+		}
+		c.cfg = candidate
+		cfgCopy := c.cfg
+		c.mu.Unlock()
+
+		if err := c.cfgStore.Save(cfgCopy); err != nil {
+			return nil, err
+		}
+		if cfgCopy.Enabled {
+			if err := c.applyIsolation(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return cfgCopy, nil
+	})
+
 	c.ipcSrv.Handle("config.set_vpn_exceptions", func(ctx context.Context, raw []byte) (any, error) {
 		var p api.SetVPNExceptionsParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		if err := api.ValidateVPNExceptions(p.VPNProcesses, p.VPNDomains); err != nil {
+		c.mu.Lock()
+		if err := c.cfg.ValidateVPNExceptionsForConfig(p.VPNProcesses, p.VPNDomains); err != nil {
+			c.mu.Unlock()
 			return nil, err
 		}
-		c.mu.Lock()
 		c.cfg.UseVPNExceptions = p.Enabled
 		c.cfg.VPNProcesses = p.VPNProcesses
 		c.cfg.VPNDomains = p.VPNDomains
@@ -669,10 +705,11 @@ func (c *Controller) registerIPC() {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		if err := api.ValidateDirectExceptions(p.DirectProcesses, p.DirectDomains); err != nil {
+		c.mu.Lock()
+		if err := c.cfg.ValidateDirectExceptionsForConfig(p.DirectProcesses, p.DirectDomains); err != nil {
+			c.mu.Unlock()
 			return nil, err
 		}
-		c.mu.Lock()
 		if p.Enabled != nil {
 			c.cfg.UseDirectExceptions = *p.Enabled
 		} else {

@@ -69,6 +69,9 @@ func (s *Store) Load() (api.Config, error) {
 	if cfg.WatchdogProbeTarget == "" {
 		cfg.WatchdogProbeTarget = "1.1.1.1:443"
 	}
+	if len(cfg.ProtectedApps) == 0 {
+		cfg.ProtectedApps = cfg.EffectiveProtectedApps()
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, fmt.Errorf("invalid config: %w", err)
 	}

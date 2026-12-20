@@ -174,12 +174,16 @@ func (w *Watchdog) setStatus(st api.HealthStatus, failed bool, cfg api.Config) {
 	}
 
 	if shouldKill {
-		killed, err := KillProcessTree(cfg.AntigravityProcesses, cfg.AntigravityPathRegex)
+		killProcs, killRegexes := cfg.ActiveKillableTargets()
+		if len(killProcs) == 0 && len(killRegexes) == 0 {
+			return
+		}
+		killed, err := KillProcessTree(killProcs, killRegexes)
 		if err != nil {
-			w.deps.Logf("watchdog", "error terminating Antigravity tree: %v", err)
+			w.deps.Logf("watchdog", "error terminating protected app tree: %v", err)
 		} else if killed > 0 {
 			w.kills.Add(int64(killed))
-			w.deps.Logf("watchdog", "isolation unhealthy (%s) — terminated %d Antigravity process(es)", st.LastError, killed)
+			w.deps.Logf("watchdog", "isolation unhealthy (%s) — terminated %d protected process(es)", st.LastError, killed)
 		}
 	}
 }

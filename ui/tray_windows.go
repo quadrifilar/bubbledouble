@@ -106,9 +106,8 @@ type notifyIconDataW struct {
 }
 
 type trayCallbacks struct {
-	onOpen   func()
-	onLaunch func()
-	onQuit   func()
+	onOpen func()
+	onQuit func()
 }
 
 var (
@@ -199,10 +198,6 @@ func trayWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 			if globalTrayCB.onOpen != nil {
 				globalTrayCB.onOpen()
 			}
-		case menuIDLaunch:
-			if globalTrayCB.onLaunch != nil {
-				go globalTrayCB.onLaunch()
-			}
 		case menuIDQuit:
 			if globalTrayCB.onQuit != nil {
 				globalTrayCB.onQuit()
@@ -229,7 +224,6 @@ func showTrayMenu(hwnd uintptr) {
 		procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(p)))
 	}
 	appendItem(menuIDOpen, "Открыть BubbleDouble")
-	appendItem(menuIDLaunch, "Запустить Antigravity (Gatekeeper)")
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	appendItem(menuIDQuit, "Выход")
 

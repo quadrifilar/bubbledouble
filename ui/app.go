@@ -32,9 +32,6 @@ func (a *App) startup(ctx context.Context) {
 			wailsRuntime.WindowShow(a.ctx)
 			wailsRuntime.WindowUnminimise(a.ctx)
 		},
-		onLaunch: func() {
-			_, _ = a.LaunchAntigravity()
-		},
 		onQuit: func() {
 			stopSystemTray()
 			wailsRuntime.Quit(a.ctx)
@@ -199,7 +196,19 @@ func (a *App) TailLogs(target string, lines int) ([]string, error) {
 	return out, err
 }
 
-func (a *App) LaunchAntigravity() (api.GatekeeperDecision, error) {
+func (a *App) SaveProtectedApps(apps []api.ProtectedApp, watchdogKill bool, failThreshold int) (api.Config, error) {
+	ctx, cancel := a.callCtx()
+	defer cancel()
+	var cfg api.Config
+	err := a.client.Call(ctx, "config.set_protected_apps", api.SetProtectedAppsParams{
+		Apps:                  apps,
+		WatchdogKillEnabled:   &watchdogKill,
+		WatchdogFailThreshold: &failThreshold,
+	}, &cfg)
+	return cfg, err
+}
+
+func (a *App) LaunchProtectedApp(appID string) (api.GatekeeperDecision, error) {
 	ctx, cancel := a.callCtx()
 	defer cancel()
 	var dec api.GatekeeperDecision
@@ -212,24 +221,20 @@ func (a *App) LaunchAntigravity() (api.GatekeeperDecision, error) {
 
 	var cfg api.Config
 	_ = a.client.Call(ctx, "config.get", nil, &cfg)
-	exe := cfg.AntigravityLaunchPath
-	if exe == "" {
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData != "" {
-			for _, cand := range []string{
-				filepath.Join(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
-				filepath.Join(localAppData, "Antigravity", "Antigravity.exe"),
-			} {
-				if _, err := os.Stat(cand); err == nil {
-					exe = cand
-					break
-				}
-			}
+
+	exe := ""
+	for _, app := range cfg.EffectiveProtectedApps() {
+		if app.ID == appID {
+			exe = app.LaunchPath
+			break
 		}
 	}
 	if exe == "" {
+		exe = guessPresetExeUI(appID)
+	}
+	if exe == "" {
 		dec.Allowed = false
-		dec.Reason = "Путь к Antigravity.exe не найден — укажите antigravity_launch_path в config.json"
+		dec.Reason = fmt.Sprintf("Путь к исполняемому файлу для %q не задан — укажите его на вкладке «Защищённые приложения».", appID)
 		return dec, nil
 	}
 	if err := exec.Command(exe).Start(); err != nil {
@@ -238,4 +243,34 @@ func (a *App) LaunchAntigravity() (api.GatekeeperDecision, error) {
 		return dec, err
 	}
 	return dec, nil
+}
+
+func guessPresetExeUI(id string) string {
+	localAppData := os.Getenv("LOCALAPPDATA")
+	if localAppData == "" {
+		return ""
+	}
+	var candidates []string
+	switch id {
+	case "antigravity":
+		candidates = []string{
+			filepath.Join(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
+			filepath.Join(localAppData, "Antigravity", "Antigravity.exe"),
+		}
+	case "claude":
+		candidates = []string{
+			filepath.Join(localAppData, "AnthropicClaude", "claude.exe"),
+			filepath.Join(localAppData, "Programs", "Claude", "Claude.exe"),
+		}
+	case "cursor":
+		candidates = []string{
+			filepath.Join(localAppData, "Programs", "cursor", "Cursor.exe"),
+		}
+	}
+	for _, cand := range candidates {
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return ""
 }

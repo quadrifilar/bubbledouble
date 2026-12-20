@@ -122,17 +122,19 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 		}
 	}
 
-	// 2. Antigravity processes -> hard-pinned to proxy-relay-out BEFORE any direct rules.
-	if len(cfg.AntigravityProcesses) > 0 {
+	// 2. Active Protected Apps -> hard-pinned to proxy-relay-out BEFORE any direct rules.
+	protProcs := cleanStrings(cfg.ActiveProtectedProcesses())
+	if len(protProcs) > 0 {
 		routeRules = append(routeRules, map[string]any{
-			"process_name": cfg.AntigravityProcesses,
+			"process_name": protProcs,
 			"action":       "route",
 			"outbound":     "proxy-relay-out",
 		})
 	}
-	if len(cfg.AntigravityPathRegex) > 0 {
+	protRegexes := cleanStrings(cfg.ActiveProtectedPathRegexes())
+	if len(protRegexes) > 0 {
 		routeRules = append(routeRules, map[string]any{
-			"process_path_regex": cfg.AntigravityPathRegex,
+			"process_path_regex": protRegexes,
 			"action":             "route",
 			"outbound":           "proxy-relay-out",
 		})

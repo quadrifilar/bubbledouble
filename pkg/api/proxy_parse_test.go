@@ -38,12 +38,23 @@ func TestValidateDirectExceptions(t *testing.T) {
 		t.Fatalf("expected valid direct exceptions, got %v", err)
 	}
 	if err := ValidateDirectExceptions([]string{"Antigravity.exe"}, nil); err == nil {
-		t.Fatal("expected error when adding Antigravity to direct exceptions")
-	}
-	if err := ValidateDirectExceptions([]string{"Telegram.exe"}, nil); err == nil {
-		t.Fatal("expected error when adding Telegram to direct exceptions")
+		t.Fatal("expected error when adding active protected app Antigravity to direct exceptions")
 	}
 	if err := ValidateDirectExceptions(nil, []string{"*.googleapis.com"}); err == nil {
-		t.Fatal("expected error when adding googleapis.com to direct exceptions")
+		t.Fatal("expected error when adding googleapis.com while Antigravity preset is active")
+	}
+
+	// When Antigravity preset is disabled and Claude preset is enabled, googleapis.com is allowed while claude.ai is blocked!
+	cfg := DefaultConfig()
+	cfg.ProtectedApps[0].Enabled = false // Antigravity off
+	cfg.ProtectedApps[1].Enabled = true  // Claude on
+	if err := cfg.ValidateDirectExceptionsForConfig(nil, []string{"googleapis.com"}); err != nil {
+		t.Fatalf("googleapis.com should be allowed when Antigravity preset is disabled, got %v", err)
+	}
+	if err := cfg.ValidateDirectExceptionsForConfig([]string{"Claude.exe"}, nil); err == nil {
+		t.Fatal("Claude.exe must be blocked from direct exceptions when Claude preset is enabled")
+	}
+	if err := cfg.ValidateDirectExceptionsForConfig(nil, []string{"api.anthropic.com"}); err == nil {
+		t.Fatal("api.anthropic.com must be blocked from direct exceptions when Claude preset is enabled")
 	}
 }

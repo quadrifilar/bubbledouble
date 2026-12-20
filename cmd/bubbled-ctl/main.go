@@ -134,31 +134,35 @@ func main() {
 		must(client.Call(ctx, "service.disable", nil, &st))
 		fmt.Printf("Isolation disabled and WFP filters removed. State: %s\n", st.State)
 
-	case "launch-antigravity":
+	case "launch", "launch-antigravity":
 		var dec api.GatekeeperDecision
 		if err := client.Call(ctx, "gatekeeper.check", nil, &dec); err != nil {
-			fatalf("GATEKEEPER BLOCKED: BubbleDouble service unreachable (%v). Antigravity will NOT start.", err)
+			fatalf("GATEKEEPER BLOCKED: BubbleDouble service unreachable (%v). Application will NOT start.", err)
 		}
 		if !dec.Allowed {
-			fatalf("GATEKEEPER BLOCKED: isolation chain is %s (%s). Antigravity will NOT start.", dec.State, dec.Reason)
+			fatalf("GATEKEEPER BLOCKED: isolation chain is %s (%s). Application will NOT start.", dec.State, dec.Reason)
 		}
 		var cfg api.Config
 		_ = client.Call(ctx, "config.get", nil, &cfg)
 
-		exe := cfg.AntigravityLaunchPath
-		if len(args) > 0 {
-			exe = args[0]
-			args = args[1:]
+		target := ""
+		passArgs := args
+		if cmd == "launch-antigravity" {
+			target = "antigravity"
+		} else if len(args) > 0 {
+			target = args[0]
+			passArgs = args[1:]
+		} else {
+			fatalf("usage: bubbled-ctl launch <app-id|path\\to\\app.exe> [args...]")
 		}
+
+		exe := resolveLaunchTarget(cfg, target)
 		if exe == "" {
-			exe = guessAntigravityExe()
+			fatalf("GATEKEEPER OK (%s), but executable for %q was not found. Pass full path or set launch_path in Protected Apps.", dec.Reason, target)
 		}
-		if exe == "" {
-			fatalf("GATEKEEPER OK (%s), but Antigravity executable path is not configured. Pass path as argument or set antigravity_launch_path.", dec.Reason)
-		}
-		c := exec.Command(exe, args...)
+		c := exec.Command(exe, passArgs...)
 		if err := c.Start(); err != nil {
-			fatalf("failed to start Antigravity (%s): %v", exe, err)
+			fatalf("failed to start %s: %v", exe, err)
 		}
 		fmt.Printf("[GATEKEEPER OK] Launched %s (pid=%d) — %s\n", exe, c.Process.Pid, dec.Reason)
 
@@ -200,14 +204,46 @@ func readArgOrFile(args []string, usageMsg string) string {
 	return args[0]
 }
 
-func guessAntigravityExe() string {
+func resolveLaunchTarget(cfg api.Config, target string) string {
+	// 1. Check if target matches a configured ProtectedApp ID.
+	for _, app := range cfg.EffectiveProtectedApps() {
+		if strings.EqualFold(app.ID, target) || strings.EqualFold(app.Name, target) {
+			if app.LaunchPath != "" {
+				return app.LaunchPath
+			}
+			if guessed := guessPresetExe(app.ID); guessed != "" {
+				return guessed
+			}
+		}
+	}
+	// 2. Direct path to an executable.
+	if _, err := os.Stat(target); err == nil {
+		return target
+	}
+	return guessPresetExe(target)
+}
+
+func guessPresetExe(id string) string {
 	localAppData := os.Getenv("LOCALAPPDATA")
 	if localAppData == "" {
 		return ""
 	}
-	candidates := []string{
-		filepath.Join(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
-		filepath.Join(localAppData, "Antigravity", "Antigravity.exe"),
+	var candidates []string
+	switch strings.ToLower(id) {
+	case "antigravity":
+		candidates = []string{
+			filepath.Join(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
+			filepath.Join(localAppData, "Antigravity", "Antigravity.exe"),
+		}
+	case "claude":
+		candidates = []string{
+			filepath.Join(localAppData, "AnthropicClaude", "claude.exe"),
+			filepath.Join(localAppData, "Programs", "Claude", "Claude.exe"),
+		}
+	case "cursor":
+		candidates = []string{
+			filepath.Join(localAppData, "Programs", "cursor", "Cursor.exe"),
+		}
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
@@ -218,21 +254,21 @@ func guessAntigravityExe() string {
 }
 
 func usage() {
-	fmt.Println(`BubbleDouble CLI & Gatekeeper
+	fmt.Println(`BubbleDouble CLI & Universal Gatekeeper
 
 Usage:
   bubbled-ctl status
-  bubbled-ctl test-proxy 'user:pass@ip:port'
-  bubbled-ctl set-proxy  'user:pass@ip:port'
+  bubbled-ctl test-proxy 'user:pass@ip:port' | --file <path>
+  bubbled-ctl set-proxy  'user:pass@ip:port' | --file <path>
   bubbled-ctl vless-status
-  bubbled-ctl import-vless '<papervpn-sub-url-or-vless-uri>'
+  bubbled-ctl import-vless '<sub-url-or-vless-uri>' | --file <path>
   bubbled-ctl select-vless <node-id>
   bubbled-ctl disable-vless
   bubbled-ctl set-mode <all_proxy|split_vless|direct_default>
   bubbled-ctl doctor
   bubbled-ctl connections
-  bubbled-ctl logs [svc|singbox]
-  bubbled-ctl launch-antigravity [path\to\Antigravity.exe]
+  bubbled-ctl logs [svc|singbox|xray]
+  bubbled-ctl launch <app-id|path\to\app.exe> [args...]
   bubbled-ctl enable
   bubbled-ctl disable
   bubbled-ctl emergency-reset   (run as Administrator to strip all WFP filters)`)

@@ -2,6 +2,18 @@ import './style.css';
 
 type RoutingMode = 'all_proxy' | 'split_vless' | 'direct_default';
 
+interface ProtectedApp {
+  id: string;
+  name: string;
+  enabled: boolean;
+  processes: string[];
+  path_regexes?: string[];
+  launch_path?: string;
+  protected_domains?: string[];
+  kill_on_failure: boolean;
+  builtin?: boolean;
+}
+
 interface HealthStatus {
   enabled: boolean;
   state: 'healthy' | 'degraded' | 'unhealthy' | 'stopped';
@@ -15,6 +27,8 @@ interface HealthStatus {
   wfp_active: boolean;
   wfp_filter_count: number;
   watchdog_kills: number;
+  watchdog_kill_enabled: boolean;
+  protected_app_names?: string[];
   routing_mode: RoutingMode;
   vless_enabled: boolean;
   vless_node_name?: string;
@@ -33,6 +47,9 @@ interface Config {
   proxy_host: string;
   proxy_port: number;
   allow_lan: boolean;
+  watchdog_kill_enabled: boolean;
+  watchdog_fail_threshold: number;
+  protected_apps?: ProtectedApp[];
   use_direct_exceptions: boolean;
   direct_processes: string[];
   direct_domains: string[];
@@ -106,6 +123,7 @@ interface GoBackend {
   SelectVLESS(nodeID: string, enable: boolean): Promise<VLESSStatus>;
   DisableVLESS(): Promise<VLESSStatus>;
   SetRoutingMode(mode: string, proxyDetourVLESS: boolean): Promise<VLESSStatus>;
+  SaveProtectedApps(apps: ProtectedApp[], watchdogKill: boolean, failThreshold: number): Promise<Config>;
   SaveDirectExceptions(enabled: boolean, processes: string[], domains: string[], allowLAN: boolean): Promise<Config>;
   SaveVPNExceptions(enabled: boolean, processes: string[], domains: string[]): Promise<Config>;
   EnableIsolation(): Promise<HealthStatus>;
@@ -113,7 +131,7 @@ interface GoBackend {
   RunDoctor(): Promise<DoctorReport>;
   GetConnections(): Promise<ConnectionInfo[]>;
   TailLogs(target: string, lines: number): Promise<string[]>;
-  LaunchAntigravity(): Promise<GatekeeperDecision>;
+  LaunchProtectedApp(appID: string): Promise<GatekeeperDecision>;
 }
 
 declare global {
@@ -130,7 +148,7 @@ const backend = (): GoBackend => {
   return api;
 };
 
-type Tab = 'dashboard' | 'proxy' | 'vpn' | 'direct' | 'doctor' | 'monitor';
+type Tab = 'dashboard' | 'protected' | 'proxy' | 'vpn' | 'direct' | 'doctor' | 'monitor';
 let activeTab: Tab = 'dashboard';
 let status: HealthStatus | null = null;
 let config: Config | null = null;
@@ -179,6 +197,8 @@ async function refreshStatus(inPlace = false) {
       wfp_active: false,
       wfp_filter_count: 0,
       watchdog_kills: 0,
+      watchdog_kill_enabled: true,
+      protected_app_names: [],
       routing_mode: 'all_proxy',
       vless_enabled: false,
       proxy_detour_vless: false,
@@ -228,6 +248,16 @@ function renderDashBannerInner(s: HealthStatus | null): string {
     stopped: 'ИЗОЛЯЦИЯ ОТКЛЮЧЕНА / СЛУЖБА НЕДОСТУПНА',
     degraded: 'ДЕГРАДАЦИЯ',
   };
+
+  const activeApps = (config?.protected_apps || []).filter((a) => a.enabled);
+  const appSelect =
+    activeApps.length > 0
+      ? `<select id="dash-launch-select">${activeApps
+          .map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`)
+          .join('')}</select>
+         <button class="primary" id="btn-launch-selected">Запустить (Gatekeeper)</button>`
+      : '';
+
   return `
     <div class="status-banner">
       <div>
@@ -235,7 +265,7 @@ function renderDashBannerInner(s: HealthStatus | null): string {
         ${s?.last_error ? `<div class="msg err">${escapeHtml(s.last_error)}</div>` : ''}
       </div>
       <div class="row">
-        <button class="primary" id="btn-launch-ag">Запустить Antigravity</button>
+        ${appSelect}
         <button class="${isOn ? 'danger' : 'secondary'}" id="btn-toggle-isolation">${isOn ? 'Отключить' : 'Включить'}</button>
       </div>
     </div>
@@ -246,6 +276,9 @@ function renderSystemDiagram(s: HealthStatus | null): string {
   const tunClass = s?.singbox_running && s?.tun_present ? 'ok' : 'err';
   const wfpClass = s?.wfp_active ? 'ok' : 'err';
   const socksClass = s?.proxy_alive ? 'ok' : 'err';
+
+  const protNames = s?.protected_app_names || [];
+  const protLabel = protNames.length > 0 ? protNames.join(', ') : 'Не выбраны';
 
   const vpnActive = Boolean(s?.use_vpn_exceptions && s?.vless_enabled);
   const vpnClass = vpnActive ? 'accent' : 'muted';
@@ -289,15 +322,15 @@ function renderSystemDiagram(s: HealthStatus | null): string {
         </div>
         <div class="diag-node ${wfpClass}">
           <div class="diag-title">WFP Kill-Switch</div>
-          <div class="diag-sub">${s?.wfp_active ? `Активен (${s.wfp_filter_count} фильтров)` : 'Отключён'} · Watchdog: ${s?.watchdog_kills ?? 0}</div>
+          <div class="diag-sub">${s?.wfp_active ? `Активен (${s.wfp_filter_count} фильтров)` : 'Отключён'} · Watchdog: ${s?.watchdog_kill_enabled ? `вкл (${s?.watchdog_kills ?? 0})` : 'выкл'}</div>
         </div>
       </div>
       <div class="diag-arrow">▼</div>
       <div class="diag-branches">
         <div class="diag-branch">
-          <div class="diag-node ${socksClass}">
-            <div class="diag-title">Antigravity</div>
-            <div class="diag-sub">Всегда жёстко + Watchdog</div>
+          <div class="diag-node ${protNames.length > 0 ? socksClass : 'muted'}">
+            <div class="diag-title">Защищённые приложения</div>
+            <div class="diag-sub">${escapeHtml(protLabel)}</div>
           </div>
           <div class="diag-arrow">▼</div>
           <div class="diag-node ${socksClass}">
@@ -363,8 +396,8 @@ function renderDashMetricsInner(s: HealthStatus | null): string {
         <div class="value">${s?.wfp_active ? `Активен (${s.wfp_filter_count} фильтров)` : 'Неактивен'}</div>
       </div>
       <div class="metric">
-        <div class="label">Watchdog (защита Antigravity)</div>
-        <div class="value">Принудительных завершений: ${s?.watchdog_kills ?? 0}</div>
+        <div class="label">Watchdog (защищённые приложения)</div>
+        <div class="value">${s?.watchdog_kill_enabled ? `Включён · завершений: ${s?.watchdog_kills ?? 0}` : 'Отключён (блокировка только через WFP)'}</div>
       </div>
     </div>
   `;
@@ -375,7 +408,12 @@ function patchDashboardLive() {
   const diag = document.getElementById('dash-diagram');
   const metrics = document.getElementById('dash-metrics');
   if (banner) {
+    const prevSel = (document.getElementById('dash-launch-select') as HTMLSelectElement | null)?.value;
     banner.innerHTML = renderDashBannerInner(status);
+    if (prevSel) {
+      const sel = document.getElementById('dash-launch-select') as HTMLSelectElement | null;
+      if (sel) sel.value = prevSel;
+    }
     bindDashBannerButtons();
   }
   if (diag) {
@@ -402,12 +440,12 @@ function renderDashboard(): string {
     <div class="card" id="dash-routing">
       <h2>Маршрут для остального трафика</h2>
       <p style="color:var(--muted);margin-top:0">
-        Antigravity всегда работает только через Резидентские SOCKS5 прокси. Ниже выбирается маршрут для остального трафика системы (и для процессов, когда исключения выключены).
+        Защищённые приложения всегда работают только через Резидентские SOCKS5 прокси. Ниже выбирается маршрут для остального трафика системы (и для процессов, когда исключения выключены).
       </p>
       <div class="mode-list">
         <label class="mode-option">
           <input type="radio" name="dash-rmode" value="all_proxy" ${mode === 'all_proxy' ? 'checked' : ''} />
-          <span><strong>Резидентские SOCKS5 прокси</strong> — весь трафик системы через SOCKS5</span>
+          <span><strong>Резидентские SOCKS5 прокси</strong> — весь трафик системы через SOCKS5 (максимальная изоляция)</span>
         </label>
         <label class="mode-option">
           <input type="radio" name="dash-rmode" value="direct_default" ${mode === 'direct_default' ? 'checked' : ''} />
@@ -427,6 +465,95 @@ function renderDashboard(): string {
     <div class="card">
       <h2>Состояние слоёв</h2>
       <div id="dash-metrics">${renderDashMetricsInner(s)}</div>
+    </div>
+  `;
+}
+
+function renderProtectedApps(): string {
+  const apps = config?.protected_apps || [];
+  const killEnabled = config?.watchdog_kill_enabled ?? true;
+  const threshold = config?.watchdog_fail_threshold ?? 2;
+
+  const cards = apps
+    .map(
+      (app, i) => `
+      <div class="app-card" data-idx="${i}">
+        <div class="app-card-head">
+          <label class="mode-option" style="font-weight:700">
+            <input type="checkbox" class="prot-enabled" data-idx="${i}" ${app.enabled ? 'checked' : ''} />
+            ${escapeHtml(app.name)} ${app.builtin ? '<span style="font-size:11px;color:var(--muted);font-weight:400">(пресет)</span>' : ''}
+          </label>
+          <div class="row">
+            <label class="mode-option" style="font-size:12px;color:var(--muted)">
+              <input type="checkbox" class="prot-kill" data-idx="${i}" ${app.kill_on_failure ? 'checked' : ''} />
+              Завершать при сбое
+            </label>
+            <button class="secondary btn-launch-prot" data-id="${escapeHtml(app.id)}">Запустить</button>
+            ${!app.builtin ? `<button class="danger btn-del-prot" data-idx="${i}">Удалить</button>` : ''}
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top:8px">
+          <div>
+            <label class="label">Процессы (через запятую)</label>
+            <input type="text" class="prot-procs" data-idx="${i}" value="${escapeHtml((app.processes || []).join(', '))}" />
+          </div>
+          <div>
+            <label class="label">Путь к .exe для Gatekeeper (опционально)</label>
+            <input type="text" class="prot-launch" data-idx="${i}" placeholder="Автоопределение или C:\\...\\App.exe" value="${escapeHtml(app.launch_path || '')}" />
+          </div>
+        </div>
+      </div>`
+    )
+    .join('');
+
+  return `
+    <div class="card">
+      <h2>Защищённые приложения (только Резидентские SOCKS5 прокси)</h2>
+      <p style="color:var(--muted);margin-top:0">
+        Включённые профили всегда привязаны к Резидентским SOCKS5 прокси выше любых исключений.
+      </p>
+      ${cards}
+      <div class="row" style="margin-top:14px">
+        <label class="mode-option">
+          <input type="checkbox" id="chk-wd-kill" ${killEnabled ? 'checked' : ''} />
+          Watchdog: завершать процессы с флагом «Завершать при сбое» при отказе цепочки
+        </label>
+        <label class="mode-option" style="margin-left:auto">
+          Порог сбоев:
+          <input type="number" id="num-wd-thresh" min="1" max="5" value="${threshold}" style="width:64px" />
+        </label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="btn-save-protected">Применить</button>
+      </div>
+      ${flashMsg ? `<div class="msg ${flashMsg.kind}">${escapeHtml(flashMsg.text)}</div>` : ''}
+    </div>
+
+    <div class="card">
+      <h2>Добавить своё приложение</h2>
+      <div class="grid-2">
+        <div>
+          <label class="label">Название профиля</label>
+          <input type="text" id="new-app-name" placeholder="Например: Рабочий браузер" />
+        </div>
+        <div>
+          <label class="label">Процессы .exe (через запятую)</label>
+          <input type="text" id="new-app-procs" placeholder="firefox.exe, plugin-container.exe" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div style="flex:1">
+          <label class="label">Путь к .exe для Gatekeeper (опционально)</label>
+          <input type="text" id="new-app-launch" placeholder="C:\\Program Files\\Mozilla Firefox\\firefox.exe" />
+        </div>
+        <label class="mode-option" style="margin-top:16px">
+          <input type="checkbox" id="new-app-kill" />
+          Завершать при сбое
+        </label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="secondary" id="btn-add-protected">Добавить и применить</button>
+      </div>
     </div>
   `;
 }
@@ -479,7 +606,7 @@ function renderVPN(): string {
         Использовать исключения
       </label>
       <p style="color:var(--muted);margin-top:0">
-        По одному значению на строку. Если исключения выключены, эти процессы и домены идут по основному маршруту. Antigravity всегда остаётся на Резидентских SOCKS5 прокси.
+        По одному значению на строку. Если исключения выключены, эти процессы и домены идут по основному маршруту. Активные Защищённые приложения защищены валидатором.
       </p>
       <div class="grid-2">
         <div>
@@ -536,7 +663,7 @@ function renderDirect(): string {
         Использовать исключения
       </label>
       <p style="color:var(--muted);margin-top:0">
-        По одному значению на строку. Если исключения выключены, эти процессы и домены идут по основному маршруту. Antigravity и Telegram защищены валидатором.
+        По одному значению на строку. Если исключения выключены, эти процессы и домены идут по основному маршруту. Активные Защищённые приложения защищены валидатором.
       </p>
       <div class="grid-2">
         <div>
@@ -634,6 +761,7 @@ function ensureShell() {
       <aside class="sidebar">
         <div class="brand">BubbleDouble<span>Windows Fail-Closed TUN</span></div>
         <button class="nav-btn" data-tab="dashboard">Статус и запуск</button>
+        <button class="nav-btn" data-tab="protected">Защищённые приложения</button>
         <button class="nav-btn" data-tab="proxy">Резидентские SOCKS5</button>
         <button class="nav-btn" data-tab="vpn">Исключения через VPN</button>
         <button class="nav-btn" data-tab="direct">Исключения напрямую</button>
@@ -647,7 +775,7 @@ function ensureShell() {
     btn.onclick = async () => {
       activeTab = btn.dataset.tab as Tab;
       flashMsg = null;
-      if (activeTab === 'direct') await loadConfig();
+      if (activeTab === 'dashboard' || activeTab === 'protected' || activeTab === 'direct') await loadConfig();
       if (activeTab === 'vpn') {
         await Promise.all([loadConfig(), loadVLESS()]);
       }
@@ -670,6 +798,7 @@ function renderContent(resetScroll = false) {
 
   let content = '';
   if (activeTab === 'dashboard') content = renderDashboard();
+  else if (activeTab === 'protected') content = renderProtectedApps();
   else if (activeTab === 'proxy') content = renderProxy();
   else if (activeTab === 'vpn') content = renderVPN();
   else if (activeTab === 'direct') content = renderDirect();
@@ -695,12 +824,15 @@ async function refreshMonitor() {
 }
 
 function bindDashBannerButtons() {
-  const btnLaunch = document.getElementById('btn-launch-ag');
+  const btnLaunch = document.getElementById('btn-launch-selected');
   if (btnLaunch) {
     btnLaunch.onclick = async () => {
+      const sel = document.getElementById('dash-launch-select') as HTMLSelectElement | null;
+      const appID = sel?.value || '';
+      if (!appID) return;
       try {
-        const dec = await backend().LaunchAntigravity();
-        alert(dec.allowed ? `Antigravity запущен: ${dec.reason}` : `ЗАПУСК ЗАБЛОКИРОВАН GATEKEEPER:\n${dec.reason}`);
+        const dec = await backend().LaunchProtectedApp(appID);
+        alert(dec.allowed ? `Приложение запущено: ${dec.reason}` : `ЗАПУСК ЗАБЛОКИРОВАН GATEKEEPER:\n${dec.reason}`);
       } catch (e) {
         alert(`Ошибка Gatekeeper: ${e}`);
       }
@@ -720,6 +852,26 @@ function bindDashBannerButtons() {
       patchDashboardLive();
     };
   }
+}
+
+function collectProtectedAppsFromDOM(): ProtectedApp[] {
+  const base = (config?.protected_apps || []).map((a) => ({ ...a }));
+  base.forEach((app, i) => {
+    const en = document.querySelector<HTMLInputElement>(`.prot-enabled[data-idx="${i}"]`);
+    const kl = document.querySelector<HTMLInputElement>(`.prot-kill[data-idx="${i}"]`);
+    const pr = document.querySelector<HTMLInputElement>(`.prot-procs[data-idx="${i}"]`);
+    const lp = document.querySelector<HTMLInputElement>(`.prot-launch[data-idx="${i}"]`);
+    if (en) app.enabled = en.checked;
+    if (kl) app.kill_on_failure = kl.checked;
+    if (pr) {
+      app.processes = pr.value
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    if (lp) app.launch_path = lp.value.trim();
+  });
+  return base;
 }
 
 function bindEvents() {
@@ -742,6 +894,87 @@ function bindEvents() {
       }
     };
   }
+
+  const btnSaveProt = byId('btn-save-protected');
+  if (btnSaveProt) {
+    btnSaveProt.onclick = async () => {
+      const apps = collectProtectedAppsFromDOM();
+      const wdKill = (byId('chk-wd-kill') as HTMLInputElement).checked;
+      const thresh = parseInt((byId('num-wd-thresh') as HTMLInputElement).value, 10) || 2;
+      try {
+        config = await backend().SaveProtectedApps(apps, wdKill, thresh);
+        await refreshStatus(true);
+        setFlash('ok', 'Защищённые приложения и настройки Watchdog применены.');
+      } catch (e) {
+        setFlash('err', String(e));
+      }
+    };
+  }
+
+  const btnAddProt = byId('btn-add-protected');
+  if (btnAddProt) {
+    btnAddProt.onclick = async () => {
+      const name = (byId('new-app-name') as HTMLInputElement).value.trim();
+      const procsRaw = (byId('new-app-procs') as HTMLInputElement).value;
+      const launch = (byId('new-app-launch') as HTMLInputElement).value.trim();
+      const kill = (byId('new-app-kill') as HTMLInputElement).checked;
+      const procs = procsRaw
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!name || procs.length === 0) {
+        setFlash('err', 'Укажите название профиля и хотя бы один процесс .exe.');
+        return;
+      }
+      const apps = collectProtectedAppsFromDOM();
+      apps.push({
+        id: 'custom-' + Date.now(),
+        name,
+        enabled: true,
+        processes: procs,
+        launch_path: launch,
+        kill_on_failure: kill,
+        builtin: false,
+      });
+      const wdKill = (byId('chk-wd-kill') as HTMLInputElement).checked;
+      const thresh = parseInt((byId('num-wd-thresh') as HTMLInputElement).value, 10) || 2;
+      try {
+        config = await backend().SaveProtectedApps(apps, wdKill, thresh);
+        await refreshStatus(true);
+        setFlash('ok', `Профиль «${name}» добавлен и применён.`);
+      } catch (e) {
+        setFlash('err', String(e));
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('.btn-del-prot').forEach((btn) => {
+    btn.onclick = async () => {
+      const idx = parseInt(btn.dataset.idx || '-1', 10);
+      const apps = collectProtectedAppsFromDOM().filter((_, i) => i !== idx);
+      const wdKill = (byId('chk-wd-kill') as HTMLInputElement).checked;
+      const thresh = parseInt((byId('num-wd-thresh') as HTMLInputElement).value, 10) || 2;
+      try {
+        config = await backend().SaveProtectedApps(apps, wdKill, thresh);
+        await refreshStatus(true);
+        setFlash('ok', 'Профиль удалён.');
+      } catch (e) {
+        setFlash('err', String(e));
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.btn-launch-prot').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id || '';
+      try {
+        const dec = await backend().LaunchProtectedApp(id);
+        alert(dec.allowed ? `Приложение запущено: ${dec.reason}` : `ЗАПУСК ЗАБЛОКИРОВАН GATEKEEPER:\n${dec.reason}`);
+      } catch (e) {
+        alert(`Ошибка Gatekeeper: ${e}`);
+      }
+    };
+  });
 
   const btnTestProxy = byId('btn-test-proxy');
   if (btnTestProxy) {
@@ -887,6 +1120,9 @@ function bindEvents() {
   if (btnXr) btnXr.onclick = async () => { logTarget = 'xray'; await refreshMonitor(); renderContent(); };
 }
 
-renderContent(true);
-refreshStatus(false);
-setInterval(() => refreshStatus(true), 2500);
+(async () => {
+  await loadConfig();
+  renderContent(true);
+  await refreshStatus(false);
+  setInterval(() => refreshStatus(true), 2500);
+})();

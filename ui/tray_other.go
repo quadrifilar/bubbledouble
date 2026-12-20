@@ -3,9 +3,8 @@
 package main
 
 type trayCallbacks struct {
-	onOpen   func()
-	onLaunch func()
-	onQuit   func()
+	onOpen func()
+	onQuit func()
 }
 
 func startSystemTray(_ trayCallbacks) {}

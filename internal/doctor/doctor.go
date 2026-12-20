@@ -164,35 +164,44 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 				FixHint: "Wait for sing-box startup or inspect sing-box.log",
 			})
 		} else {
-			leakedAG := 0
-			leakedTG := 0
+			protSet := make(map[string]bool)
+			for _, p := range in.Config.ActiveProtectedProcesses() {
+				protSet[strings.ToLower(strings.TrimSpace(p))] = true
+			}
+			vpnSet := make(map[string]bool)
+			if in.Config.VLESSEnabled && in.Config.UseVPNExceptions && in.ActiveVLESS != nil {
+				for _, p := range in.Config.EffectiveVPNProcesses() {
+					vpnSet[strings.ToLower(strings.TrimSpace(p))] = true
+				}
+			}
+
+			leakedProtected := 0
+			leakedVPN := 0
 			for _, c := range conns {
-				lp := strings.ToLower(c.Process)
-				if strings.Contains(lp, "antigravity") || strings.Contains(lp, "language_server") {
+				lp := strings.ToLower(strings.TrimSpace(c.Process))
+				if protSet[lp] {
 					if slices.Contains(c.Chains, "direct") || slices.Contains(c.Chains, "vless-out") {
-						leakedAG++
+						leakedProtected++
 					}
 				}
-				if in.Config.VLESSEnabled && in.ActiveVLESS != nil {
-					if strings.Contains(lp, "telegram") || strings.Contains(lp, "ayugram") || strings.Contains(lp, "unigram") {
-						if !slices.Contains(c.Chains, "vless-out") {
-							leakedTG++
-						}
+				if vpnSet[lp] {
+					if !slices.Contains(c.Chains, "vless-out") {
+						leakedVPN++
 					}
 				}
 			}
-			if leakedAG > 0 || leakedTG > 0 {
+			if leakedProtected > 0 || leakedVPN > 0 {
 				add(api.CheckResult{
 					Name:    "Clash API Routing Audit",
 					Status:  api.CheckFail,
-					Detail:  fmt.Sprintf("ALERT: Antigravity leaks=%d, Telegram non-VLESS leaks=%d", leakedAG, leakedTG),
+					Detail:  fmt.Sprintf("ALERT: Protected app leaks=%d, VPN-exception leaks=%d", leakedProtected, leakedVPN),
 					FixHint: "Inspect sing-box.json rule ordering immediately",
 				})
 			} else {
 				add(api.CheckResult{
 					Name:   "Clash API Routing Audit",
 					Status: api.CheckPass,
-					Detail: fmt.Sprintf("Inspected %d active connection(s); 0 leaks for Antigravity/Telegram", len(conns)),
+					Detail: fmt.Sprintf("Inspected %d active connection(s); 0 leaks for protected/VPN apps", len(conns)),
 				})
 			}
 		}
