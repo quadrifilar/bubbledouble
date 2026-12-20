@@ -52,8 +52,8 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 	if cfg.ProxyHost != "" && net.ParseIP(cfg.ProxyHost) == nil {
 		bootstrapDomains = append(bootstrapDomains, cfg.ProxyHost)
 	}
-	if vlessActive && net.ParseIP(activeVLESS.Server) == nil {
-		bootstrapDomains = append(bootstrapDomains, activeVLESS.Server)
+	if vlessActive && net.ParseIP(activeVLESS.EffectiveServer()) == nil {
+		bootstrapDomains = append(bootstrapDomains, activeVLESS.EffectiveServer())
 	}
 
 	dnsRules := []map[string]any{}
@@ -129,7 +129,7 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 
 	// 3. Upstream VLESS server -> direct (prevents routing loop through TUN).
 	if vlessActive {
-		routeRules = append(routeRules, hostRouteRule(activeVLESS.Server, "direct"))
+		routeRules = append(routeRules, hostRouteRule(activeVLESS.EffectiveServer(), "direct"))
 	}
 
 	// 4. Upstream SOCKS5 proxy address -> direct (or vless-out when ProxyDetourVLESS is enabled).
@@ -213,7 +213,7 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 		}
 	}
 	if vlessActive {
-		if ip := net.ParseIP(activeVLESS.Server); ip != nil && ip.To4() != nil {
+		if ip := net.ParseIP(activeVLESS.EffectiveServer()); ip != nil && ip.To4() != nil {
 			routeExcludes = append(routeExcludes, ip.String()+"/32")
 		}
 	}
@@ -331,7 +331,7 @@ func buildVLESSOutbound(n subscription.VLESSNode) map[string]any {
 	ob := map[string]any{
 		"type":            "vless",
 		"tag":             "vless-out",
-		"server":          n.Server,
+		"server":          n.EffectiveServer(),
 		"server_port":     n.Port,
 		"uuid":            n.UUID,
 		"packet_encoding": "xudp",
@@ -343,7 +343,7 @@ func buildVLESSOutbound(n subscription.VLESSNode) map[string]any {
 	if n.Security == "tls" || n.Security == "reality" {
 		tlsCfg := map[string]any{
 			"enabled":     true,
-			"server_name": n.SNI,
+			"server_name": n.EffectiveSNI(),
 		}
 		if len(n.ALPN) > 0 {
 			tlsCfg["alpn"] = n.ALPN

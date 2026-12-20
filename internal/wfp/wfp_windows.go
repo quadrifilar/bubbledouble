@@ -399,39 +399,51 @@ func (m *Manager) Apply(p Policy) error {
 		}
 	}
 
-	// 7. Phase 2 optional VLESS endpoint allow rule (weight 12).
+	// 7. Phase 2 optional VLESS endpoint allow rule (weight 12) for sing-box/xray AND service doctor probe.
 	if p.VLESSEndpointExe != "" && p.VLESSIP != nil && p.VLESSPort > 0 {
 		if ip4 := p.VLESSIP.To4(); ip4 != nil {
-			appBlob, freeApp, err := getAppIDBlob(p.VLESSEndpointExe)
-			if err != nil {
-				return fmt.Errorf("get AppId for VLESS exe %q: %w", p.VLESSEndpointExe, err)
-			}
-			defer freeApp()
-
 			addrMask := &fwpV4AddrAndMask{
 				addr: binary.BigEndian.Uint32(ip4),
 				mask: 0xFFFFFFFF,
 			}
 			keepAlive = append(keepAlive, addrMask)
-			conds := []fwpmFilterCondition0{
-				{
-					fieldKey:       condALEAppID,
-					matchType:      fwpMatchEqual,
-					conditionValue: fwpValue0{typ: fwpByteBlobType, value: uint64(uintptr(unsafe.Pointer(appBlob)))},
-				},
-				{
-					fieldKey:       condIPRemoteAddress,
-					matchType:      fwpMatchEqual,
-					conditionValue: fwpValue0{typ: fwpV4AddrMask, value: uint64(uintptr(unsafe.Pointer(addrMask)))},
-				},
-				{
-					fieldKey:       condIPRemotePort,
-					matchType:      fwpMatchEqual,
-					conditionValue: fwpValue0{typ: fwpUint16, value: uint64(p.VLESSPort)},
-				},
+
+			addVLESSPermit := func(label, exePath string) error {
+				if exePath == "" {
+					return nil
+				}
+				appBlob, freeApp, err := getAppIDBlob(exePath)
+				if err != nil {
+					return fmt.Errorf("get AppId for VLESS exe %q: %w", exePath, err)
+				}
+				defer freeApp()
+				conds := []fwpmFilterCondition0{
+					{
+						fieldKey:       condALEAppID,
+						matchType:      fwpMatchEqual,
+						conditionValue: fwpValue0{typ: fwpByteBlobType, value: uint64(uintptr(unsafe.Pointer(appBlob)))},
+					},
+					{
+						fieldKey:       condIPRemoteAddress,
+						matchType:      fwpMatchEqual,
+						conditionValue: fwpValue0{typ: fwpV4AddrMask, value: uint64(uintptr(unsafe.Pointer(addrMask)))},
+					},
+					{
+						fieldKey:       condIPRemotePort,
+						matchType:      fwpMatchEqual,
+						conditionValue: fwpValue0{typ: fwpUint16, value: uint64(p.VLESSPort)},
+					},
+				}
+				return addFilter(engine, label, layerALEAuthConnectV4, fwpmFilterFlagPersistent, fwpActionPermit, 12, conds)
 			}
-			if err := addFilter(engine, "BubbleDouble Allow VLESS Endpoint", layerALEAuthConnectV4, fwpmFilterFlagPersistent, fwpActionPermit, 12, conds); err != nil {
+
+			if err := addVLESSPermit("BubbleDouble Allow VLESS Endpoint", p.VLESSEndpointExe); err != nil {
 				return err
+			}
+			if p.ServiceExePath != "" && p.ServiceExePath != p.VLESSEndpointExe {
+				if err := addVLESSPermit("BubbleDouble Allow Service VLESS Probe", p.ServiceExePath); err != nil {
+					return err
+				}
 			}
 		}
 	}

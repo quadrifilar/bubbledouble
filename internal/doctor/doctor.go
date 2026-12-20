@@ -200,8 +200,11 @@ func Run(ctx context.Context, in Inputs) api.DoctorReport {
 
 	// 8. Phase 2 VLESS endpoint check (when enabled).
 	if in.Config.VLESSEnabled && in.ActiveVLESS != nil {
-		addr := net.JoinHostPort(in.ActiveVLESS.Server, fmt.Sprintf("%d", in.ActiveVLESS.Port))
-		conn, err := net.DialTimeout("tcp", addr, 4*time.Second)
+		targetHost := in.ActiveVLESS.EffectiveServer()
+		addr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", in.ActiveVLESS.Port))
+		dCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		conn, err := bridge.DialTCPDirect(dCtx, addr, 4*time.Second, true)
+		cancel()
 		if err != nil {
 			add(api.CheckResult{
 				Name:    "VLESS / PaperVPN Endpoint",

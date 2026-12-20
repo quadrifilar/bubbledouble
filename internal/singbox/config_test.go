@@ -188,7 +188,8 @@ func TestSingBoxBinarySchemaCheck(t *testing.T) {
 			vless: &subscription.VLESSNode{
 				ID:          "vless-1",
 				Name:        "PaperVPN NL",
-				Server:      "198.51.100.55",
+				Server:      "nl.example.com",
+				ResolvedIP:  "198.51.100.55",
 				Port:        443,
 				UUID:        "11111111-2222-3333-4444-555555555555",
 				Flow:        "xtls-rprx-vision",
@@ -198,6 +199,81 @@ func TestSingBoxBinarySchemaCheck(t *testing.T) {
 				PublicKey:   "PUBKEY1234567890123456789012345678901234567",
 				ShortID:     "abcd",
 				Transport:   "tcp",
+			},
+		},
+		{
+			name: "phase2_vless_grpc_all_proxy",
+			cfg: func() api.Config {
+				c := api.DefaultConfig()
+				c.DataDir = t.TempDir()
+				c.ProxyHost = "203.0.113.42"
+				c.ProxyPort = 1080
+				c.VLESSEnabled = true
+				c.RoutingMode = api.RoutingModeAllProxy
+				return c
+			},
+			vless: &subscription.VLESSNode{
+				ID:          "vless-2",
+				Name:        "PaperVPN gRPC",
+				Server:      "198.51.100.56",
+				ResolvedIP:  "198.51.100.56",
+				Port:        443,
+				UUID:        "11111111-2222-3333-4444-555555555555",
+				Security:    "reality",
+				SNI:         "www.microsoft.com",
+				Fingerprint: "chrome",
+				PublicKey:   "PUBKEY1234567890123456789012345678901234567",
+				ShortID:     "abcd",
+				Transport:   "grpc",
+				ServiceName: "grpc-svc",
+			},
+		},
+		{
+			name: "phase2_vless_ws_tls",
+			cfg: func() api.Config {
+				c := api.DefaultConfig()
+				c.DataDir = t.TempDir()
+				c.ProxyHost = "203.0.113.42"
+				c.ProxyPort = 1080
+				c.VLESSEnabled = true
+				c.RoutingMode = api.RoutingModeAllProxy
+				return c
+			},
+			vless: &subscription.VLESSNode{
+				ID:         "vless-3",
+				Name:       "PaperVPN WS",
+				Server:     "ws.example.com",
+				ResolvedIP: "198.51.100.57",
+				Port:       443,
+				UUID:       "11111111-2222-3333-4444-555555555555",
+				Security:   "tls",
+				SNI:        "ws.example.com",
+				Transport:  "ws",
+				Path:       "/ws",
+				Host:       "ws.example.com",
+			},
+		},
+		{
+			name: "phase2_vless_xray_fallback",
+			cfg: func() api.Config {
+				c := api.DefaultConfig()
+				c.DataDir = t.TempDir()
+				c.ProxyHost = "203.0.113.42"
+				c.ProxyPort = 1080
+				c.VLESSEnabled = true
+				c.RoutingMode = api.RoutingModeAllProxy
+				return c
+			},
+			vless: &subscription.VLESSNode{
+				ID:         "vless-4",
+				Name:       "PaperVPN XHTTP",
+				Server:     "198.51.100.58",
+				ResolvedIP: "198.51.100.58",
+				Port:       443,
+				UUID:       "11111111-2222-3333-4444-555555555555",
+				Security:   "reality",
+				Transport:  "xhttp",
+				NeedsXray:  true,
 			},
 		},
 	}

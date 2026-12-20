@@ -16,10 +16,11 @@ import (
 // VLESSNode represents a parsed VLESS server configuration from a PaperVPN/Happ subscription
 // or single vless:// URI. UUID and Reality short/public keys are kept in encrypted DPAPI storage.
 type VLESSNode struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Server      string `json:"server"`
-	Port        int    `json:"port"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Server      string   `json:"server"`
+	ResolvedIP  string   `json:"resolved_ip,omitempty"` // Cached IPv4 so WFP/TUN work across reboots without UDP:53
+	Port        int      `json:"port"`
 	UUID        string `json:"uuid"`
 	Flow        string `json:"flow,omitempty"`        // e.g. xtls-rprx-vision
 	Security    string `json:"security,omitempty"`    // reality, tls, none
@@ -45,6 +46,22 @@ type PublicNode struct {
 	Transport string `json:"transport"`
 	Flow      string `json:"flow,omitempty"`
 	NeedsXray bool   `json:"needs_xray"`
+}
+
+// EffectiveServer returns the cached IPv4 if available, otherwise Server.
+func (n VLESSNode) EffectiveServer() string {
+	if n.ResolvedIP != "" {
+		return n.ResolvedIP
+	}
+	return n.Server
+}
+
+// EffectiveSNI returns explicit SNI, falling back to Server when Server is a hostname.
+func (n VLESSNode) EffectiveSNI() string {
+	if n.SNI != "" {
+		return n.SNI
+	}
+	return n.Server
 }
 
 func (n VLESSNode) Public() PublicNode {
@@ -130,9 +147,12 @@ func ParsePayload(raw []byte) ([]VLESSNode, error) {
 		return nil, fmt.Errorf("empty subscription payload")
 	}
 
-	// Format 3: sing-box JSON config.
+	// Format 3: sing-box or xray JSON config.
 	if strings.HasPrefix(text, "{") {
 		if nodes, err := parseSingBoxJSON([]byte(text)); err == nil && len(nodes) > 0 {
+			return nodes, nil
+		}
+		if nodes, err := parseXrayJSON([]byte(text)); err == nil && len(nodes) > 0 {
 			return nodes, nil
 		}
 	}
@@ -315,6 +335,109 @@ func parseSingBoxJSON(raw []byte) ([]VLESSNode, error) {
 			}
 		}
 		n.NeedsXray = n.Transport == "xhttp" || n.Transport == "splithttp"
+		nodes = append(nodes, n)
+	}
+	return nodes, nil
+}
+
+func parseXrayJSON(raw []byte) ([]VLESSNode, error) {
+	var doc struct {
+		Outbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+			Settings struct {
+				Vnext []struct {
+					Address string `json:"address"`
+					Port    int    `json:"port"`
+					Users   []struct {
+						ID   string `json:"id"`
+						Flow string `json:"flow"`
+					} `json:"users"`
+				} `json:"vnext"`
+			} `json:"settings"`
+			StreamSettings struct {
+				Network         string `json:"network"`
+				Security        string `json:"security"`
+				RealitySettings *struct {
+					ServerName  string `json:"serverName"`
+					Fingerprint string `json:"fingerprint"`
+					PublicKey   string `json:"publicKey"`
+					ShortID     string `json:"shortId"`
+				} `json:"realitySettings"`
+				TLSSettings *struct {
+					ServerName string   `json:"serverName"`
+					ALPN       []string `json:"alpn"`
+				} `json:"tlsSettings"`
+				WSSettings *struct {
+					Path    string            `json:"path"`
+					Headers map[string]string `json:"headers"`
+				} `json:"wsSettings"`
+				GRPCSettings *struct {
+					ServiceName string `json:"serviceName"`
+				} `json:"grpcSettings"`
+				XHTTPSettings *struct {
+					Path string `json:"path"`
+					Host string `json:"host"`
+				} `json:"xhttpSettings"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	var nodes []VLESSNode
+	for _, ob := range doc.Outbounds {
+		if !strings.EqualFold(ob.Protocol, "vless") || len(ob.Settings.Vnext) == 0 {
+			continue
+		}
+		v := ob.Settings.Vnext[0]
+		if v.Address == "" || len(v.Users) == 0 || v.Users[0].ID == "" {
+			continue
+		}
+		tr := strings.ToLower(ob.StreamSettings.Network)
+		if tr == "" {
+			tr = "tcp"
+		}
+		sec := strings.ToLower(ob.StreamSettings.Security)
+		if sec == "" {
+			sec = "none"
+		}
+		n := VLESSNode{
+			ID:        fmt.Sprintf("vless-%d", len(nodes)+1),
+			Name:      ob.Tag,
+			Server:    v.Address,
+			Port:      v.Port,
+			UUID:      v.Users[0].ID,
+			Flow:      v.Users[0].Flow,
+			Security:  sec,
+			Transport: tr,
+			NeedsXray: tr == "xhttp" || tr == "splithttp",
+		}
+		if n.Name == "" {
+			n.Name = v.Address
+		}
+		if ob.StreamSettings.RealitySettings != nil {
+			n.SNI = ob.StreamSettings.RealitySettings.ServerName
+			n.Fingerprint = ob.StreamSettings.RealitySettings.Fingerprint
+			n.PublicKey = ob.StreamSettings.RealitySettings.PublicKey
+			n.ShortID = ob.StreamSettings.RealitySettings.ShortID
+		} else if ob.StreamSettings.TLSSettings != nil {
+			n.SNI = ob.StreamSettings.TLSSettings.ServerName
+			n.ALPN = ob.StreamSettings.TLSSettings.ALPN
+		}
+		if ob.StreamSettings.WSSettings != nil {
+			n.Path = ob.StreamSettings.WSSettings.Path
+			if ob.StreamSettings.WSSettings.Headers != nil {
+				n.Host = ob.StreamSettings.WSSettings.Headers["Host"]
+			}
+		}
+		if ob.StreamSettings.GRPCSettings != nil {
+			n.ServiceName = ob.StreamSettings.GRPCSettings.ServiceName
+		}
+		if ob.StreamSettings.XHTTPSettings != nil {
+			n.Path = ob.StreamSettings.XHTTPSettings.Path
+			n.Host = ob.StreamSettings.XHTTPSettings.Host
+		}
 		nodes = append(nodes, n)
 	}
 	return nodes, nil

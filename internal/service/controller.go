@@ -192,8 +192,8 @@ func (c *Controller) buildWFPPolicy(cfg api.Config, creds *api.ProxyCredentials,
 	var vlessExe string
 	var vlessIP net.IP
 	var vlessPort uint16
-	if cfg.VLESSEnabled && activeVLESS != nil && activeVLESS.Server != "" {
-		vlessIP = resolveFirstIPv4(activeVLESS.Server)
+	if cfg.VLESSEnabled && activeVLESS != nil && activeVLESS.EffectiveServer() != "" {
+		vlessIP = resolveFirstIPv4(activeVLESS.EffectiveServer())
 		vlessPort = uint16(activeVLESS.Port)
 		if activeVLESS.NeedsXray {
 			vlessExe = c.xray.BinaryPath()
@@ -489,6 +489,16 @@ func (c *Controller) registerIPC() {
 			return nil, err
 		}
 
+		// Pre-resolve VLESS hostnames to IPv4 (via DoH over proxy if needed) so WFP & TUN work across reboots without UDP:53.
+		creds := c.getProxyCreds()
+		for i := range nodes {
+			if ip := net.ParseIP(nodes[i].Server); ip != nil && ip.To4() != nil {
+				nodes[i].ResolvedIP = ip.To4().String()
+			} else if resolved := resolveHostIPv4Smart(ctx, creds, nodes[i].Server); resolved != nil {
+				nodes[i].ResolvedIP = resolved.String()
+			}
+		}
+
 		c.mu.Lock()
 		if strings.HasPrefix(strings.ToLower(rawStr), "http://") || strings.HasPrefix(strings.ToLower(rawStr), "https://") {
 			c.sec.SubscriptionURL = rawStr
@@ -519,17 +529,33 @@ func (c *Controller) registerIPC() {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
 		c.mu.Lock()
-		found := false
-		for _, n := range c.sec.VLESSNodes {
+		idx := -1
+		for i, n := range c.sec.VLESSNodes {
 			if n.ID == p.NodeID {
-				found = true
+				idx = i
 				break
 			}
 		}
-		if !found {
+		if idx == -1 {
 			c.mu.Unlock()
 			return nil, fmt.Errorf("VLESS node %q not found", p.NodeID)
 		}
+		nodeHost := c.sec.VLESSNodes[idx].Server
+		needResolve := c.sec.VLESSNodes[idx].ResolvedIP == ""
+		c.mu.Unlock()
+
+		if needResolve {
+			if ip := resolveHostIPv4Smart(ctx, c.getProxyCreds(), nodeHost); ip != nil {
+				c.mu.Lock()
+				if idx < len(c.sec.VLESSNodes) && c.sec.VLESSNodes[idx].ID == p.NodeID {
+					c.sec.VLESSNodes[idx].ResolvedIP = ip.String()
+					_ = c.secStore.Save(c.sec)
+				}
+				c.mu.Unlock()
+			}
+		}
+
+		c.mu.Lock()
 		c.cfg.ActiveVLESSNodeID = p.NodeID
 		c.cfg.VLESSEnabled = p.Enable
 		cfgCopy := c.cfg
@@ -803,6 +829,55 @@ func resolveFirstIPv4(host string) net.IP {
 		}
 	}
 	return nil
+}
+
+// resolveHostIPv4Smart resolves host via Cloudflare DoH over the active SOCKS5 proxy first
+// (works even when WFP blocks plain UDP:53), falling back to OS DNS.
+func resolveHostIPv4Smart(ctx context.Context, creds *api.ProxyCredentials, host string) net.IP {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.To4()
+	}
+	if creds != nil && creds.Host != "" {
+		cp := *creds
+		tr := &http.Transport{
+			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				h, portStr, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				port, err := strconv.Atoi(portStr)
+				if err != nil {
+					return nil, err
+				}
+				return bridge.DialUpstreamWithRetries(dialCtx, cp, h, port, 1)
+			},
+			DisableKeepAlives: true,
+		}
+		client := &http.Client{Transport: tr, Timeout: 6 * time.Second}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cloudflare-dns.com/dns-query?name="+host+"&type=A", nil)
+		if err == nil {
+			req.Header.Set("Accept", "application/dns-json")
+			if resp, err := client.Do(req); err == nil {
+				defer resp.Body.Close()
+				var payload struct {
+					Answer []struct {
+						Type int    `json:"type"`
+						Data string `json:"data"`
+					} `json:"Answer"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&payload) == nil {
+					for _, a := range payload.Answer {
+						if a.Type == 1 {
+							if ip := net.ParseIP(a.Data); ip != nil && ip.To4() != nil {
+								return ip.To4()
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return resolveFirstIPv4(host)
 }
 
 func randomHex(nBytes int) string {

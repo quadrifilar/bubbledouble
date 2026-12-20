@@ -194,6 +194,11 @@ func ensureLoopback(addr string) error {
 	return nil
 }
 
+// DialTCPDirect opens a raw TCP connection, optionally bound directly to the physical non-TUN NIC on Windows.
+func DialTCPDirect(ctx context.Context, addr string, timeout time.Duration, bypassTUN bool) (net.Conn, error) {
+	return dialUpstreamTCP(ctx, addr, timeout, bypassTUN)
+}
+
 // DialUpstreamWithRetries connects to destHost:destPort through the upstream SOCKS5 proxy,
 // binding the upstream TCP socket directly to the physical non-TUN interface on Windows.
 func DialUpstreamWithRetries(ctx context.Context, creds api.ProxyCredentials, destHost string, destPort int, retries int) (net.Conn, error) {

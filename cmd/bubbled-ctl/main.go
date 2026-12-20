@@ -35,22 +35,18 @@ func main() {
 		printJSON(st)
 
 	case "test-proxy":
-		if len(args) < 1 {
-			fatalf("usage: bubbled-ctl test-proxy 'user:pass@host:port'")
-		}
+		val := readArgOrFile(args, "usage: bubbled-ctl test-proxy 'user:pass@host:port' | --file <path>")
 		var res api.ProxyTestResult
-		must(client.Call(ctx, "proxy.test", api.SetProxyParams{Raw: args[0]}, &res))
+		must(client.Call(ctx, "proxy.test", api.SetProxyParams{Raw: val}, &res))
 		printJSON(res)
 		if !res.OK {
 			os.Exit(1)
 		}
 
 	case "set-proxy":
-		if len(args) < 1 {
-			fatalf("usage: bubbled-ctl set-proxy 'user:pass@host:port'")
-		}
+		val := readArgOrFile(args, "usage: bubbled-ctl set-proxy 'user:pass@host:port' | --file <path>")
 		var res api.ProxyTestResult
-		must(client.Call(ctx, "proxy.set", api.SetProxyParams{Raw: args[0]}, &res))
+		must(client.Call(ctx, "proxy.set", api.SetProxyParams{Raw: val}, &res))
 		fmt.Printf("[OK] Proxy verified & applied atomically: exit IP = %s (%dms)\n", res.ExitIP, res.LatencyMs)
 
 	case "vless-status":
@@ -59,11 +55,9 @@ func main() {
 		printJSON(st)
 
 	case "import-vless":
-		if len(args) < 1 {
-			fatalf("usage: bubbled-ctl import-vless '<subscription-url-or-vless-uri>'")
-		}
+		val := readArgOrFile(args, "usage: bubbled-ctl import-vless '<sub-url-or-vless-uri>' | --file <path>")
 		var st api.VLESSStatus
-		must(client.Call(ctx, "vless.import", api.ImportVLESSParams{Raw: args[0]}, &st))
+		must(client.Call(ctx, "vless.import", api.ImportVLESSParams{Raw: val}, &st))
 		fmt.Printf("[OK] Imported %d VLESS node(s):\n", len(st.Nodes))
 		for _, n := range st.Nodes {
 			engine := "sing-box"
@@ -181,6 +175,29 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+}
+
+func readArgOrFile(args []string, usageMsg string) string {
+	if len(args) == 0 {
+		fatalf("%s", usageMsg)
+	}
+	if args[0] == "--file" || args[0] == "-f" {
+		if len(args) < 2 {
+			fatalf("%s", usageMsg)
+		}
+		raw, err := os.ReadFile(args[1])
+		if err != nil {
+			fatalf("read %s: %v", args[1], err)
+		}
+		text := strings.TrimPrefix(string(raw), "\uFEFF")
+		for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+			if s := strings.TrimSpace(line); s != "" && !strings.HasPrefix(s, "#") {
+				return s
+			}
+		}
+		fatalf("file %s contains no non-empty value", args[1])
+	}
+	return args[0]
 }
 
 func guessAntigravityExe() string {
