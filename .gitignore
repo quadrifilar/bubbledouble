@@ -21,8 +21,8 @@
 sing-box.json
 xray.json
 bubble.zip
-docs/DEPLOY-TEST-RESULTS.md
-docs/AGENT-BRIDGE.md
+Architecture.md
+/docs/
 
 # IDE / OS
 .vscode/

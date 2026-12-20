@@ -97,7 +97,7 @@ func BuildConfig(cfg api.Config, clashSecret string, activeVLESS *subscription.V
 		outbounds = append(outbounds, buildVLESSOutbound(*activeVLESS))
 	}
 
-	// Route rules — ORDER IS CRITICAL (see Architecture.md section 3).
+	// Route rules — ORDER IS CRITICAL (VPN exceptions -> Protected Apps -> upstream bypass -> Direct exceptions -> final).
 	routeRules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},

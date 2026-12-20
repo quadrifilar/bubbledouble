@@ -245,14 +245,11 @@ bubbledouble/
 │   ├── autostart/        # Управление автозапуском Windows (HKCU Run для UI + SCM для службы)
 │   └── ipcclient/        # IPC-клиент для UI и внешних утилит
 ├── ui/                   # Desktop-приложение Wails v2 (WebView2) + нативный Win32 трей
-├── installer/            # Скрипт установщика Inno Setup 6
-└── docs/                 # Инструкции по тестированию на ВМ и деплою
+└── installer/            # Скрипт установщика Inno Setup 6
 ```
 
 ---
 
-## Документация и лицензия
+## Лицензия
 
-- [Architecture.md](Architecture.md) — подробная техническая архитектура и модель угроз
-- [docs/TESTING-VM.md](docs/TESTING-VM.md) — чеклист приёмочного тестирования на Windows 11 / Server 2025
-- Лицензия: **[MIT](LICENSE)** (внешние бинарники `sing-box`, `wintun`, `xray` распространяются под собственными лицензиями).
+**[MIT](LICENSE)** — внешние бинарники (`sing-box`, `wintun`, `xray`) распространяются под собственными лицензиями.
