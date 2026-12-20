@@ -2,12 +2,26 @@ package ipc
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 )
 
+func testIPCAddr() string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf(`\\.\pipe\bubbledouble-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	}
+	return ""
+}
+
 func TestIPCRoundTrip(t *testing.T) {
-	addr := filepath.Join(t.TempDir(), "test.sock")
+	addr := testIPCAddr()
+	if addr == "" {
+		addr = filepath.Join(t.TempDir(), "test.sock")
+	}
 	srv := NewServer(addr)
 	srv.Handle("ping", func(_ context.Context, _ []byte) (any, error) {
 		return map[string]string{"pong": "ok"}, nil
