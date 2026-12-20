@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -304,6 +305,7 @@ func (c *Controller) registerIPC() {
 	c.ipcSrv.Handle("status.get", func(ctx context.Context, _ []byte) (any, error) {
 		st := c.watchdog.Status()
 		c.mu.RLock()
+		st.Enabled = c.cfg.Enabled
 		st.VLESSEnabled = c.cfg.VLESSEnabled
 		st.ProxyDetourVLESS = c.cfg.ProxyDetourVLESS
 		st.UseVPNExceptions = c.cfg.UseVPNExceptions
@@ -771,12 +773,13 @@ func (c *Controller) findActiveVLESSLocked() *subscription.VLESSNode {
 
 func (c *Controller) vlessStatusLocked() api.VLESSStatus {
 	st := api.VLESSStatus{
-		Enabled:         c.cfg.VLESSEnabled,
-		HasSubscription: c.sec.SubscriptionURL != "",
-		ActiveNodeID:    c.cfg.ActiveVLESSNodeID,
-		RoutingMode:     c.cfg.RoutingMode,
-		ProxyDetour:     c.cfg.ProxyDetourVLESS,
-		Nodes:           make([]api.VLESSNodeInfo, 0, len(c.sec.VLESSNodes)),
+		Enabled:          c.cfg.VLESSEnabled,
+		HasSubscription:  c.sec.SubscriptionURL != "",
+		SubscriptionName: extractSubscriptionName(c.sec.SubscriptionURL),
+		ActiveNodeID:     c.cfg.ActiveVLESSNodeID,
+		RoutingMode:      c.cfg.RoutingMode,
+		ProxyDetour:      c.cfg.ProxyDetourVLESS,
+		Nodes:            make([]api.VLESSNodeInfo, 0, len(c.sec.VLESSNodes)),
 	}
 	for _, n := range c.sec.VLESSNodes {
 		active := n.ID == c.cfg.ActiveVLESSNodeID
@@ -920,6 +923,27 @@ func resolveHostIPv4Smart(ctx context.Context, creds *api.ProxyCredentials, host
 		}
 	}
 	return resolveFirstIPv4(host)
+}
+
+func extractSubscriptionName(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return ""
+	}
+	if u, err := url.Parse(s); err == nil && strings.TrimSpace(u.Fragment) != "" {
+		if unesc, err := url.QueryUnescape(strings.TrimSpace(u.Fragment)); err == nil && unesc != "" {
+			return unesc
+		}
+		return strings.TrimSpace(u.Fragment)
+	}
+	if idx := strings.LastIndex(s, "#"); idx != -1 && idx+1 < len(s) {
+		name := strings.TrimSpace(s[idx+1:])
+		if unesc, err := url.QueryUnescape(name); err == nil && unesc != "" {
+			return unesc
+		}
+		return name
+	}
+	return "Подписка активна"
 }
 
 func randomHex(nBytes int) string {

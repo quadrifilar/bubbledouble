@@ -80,6 +80,7 @@ func (w *Watchdog) CheckOnce(ctx context.Context) api.HealthStatus {
 	creds := w.deps.GetProxyCreds()
 
 	st := api.HealthStatus{
+		Enabled:     cfg.Enabled,
 		LastCheckAt: time.Now(),
 		RoutingMode: cfg.RoutingMode,
 	}

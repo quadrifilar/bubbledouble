@@ -209,7 +209,8 @@ const (
 
 // HealthStatus is returned by the service over IPC to the UI and Gatekeeper.
 type HealthStatus struct {
-	State           HealthState `json:"state"`
+	Enabled              bool        `json:"enabled"`
+	State                HealthState `json:"state"`
 	ProxyConfigured bool        `json:"proxy_configured"`
 	ProxyHost       string      `json:"proxy_host"`
 	ProxyPort       int         `json:"proxy_port"`
@@ -250,9 +251,10 @@ type VLESSNodeInfo struct {
 
 // VLESSStatus reports configured VLESS/PaperVPN state without exposing UUIDs or tokens.
 type VLESSStatus struct {
-	Enabled         bool            `json:"enabled"`
-	HasSubscription bool            `json:"has_subscription"`
-	ActiveNodeID    string          `json:"active_node_id,omitempty"`
+	Enabled          bool            `json:"enabled"`
+	HasSubscription  bool            `json:"has_subscription"`
+	SubscriptionName string          `json:"subscription_name,omitempty"`
+	ActiveNodeID     string          `json:"active_node_id,omitempty"`
 	ActiveNodeName  string          `json:"active_node_name,omitempty"`
 	RoutingMode     RoutingMode     `json:"routing_mode"`
 	ProxyDetour     bool            `json:"proxy_detour_vless"`
